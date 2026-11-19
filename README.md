@@ -119,6 +119,14 @@ uses that visitor's own browser camera and has an isolated tracker and JSONL out
 are sent to the host for inference; each active visitor creates a separate inference pipeline and
 uses additional host CPU/GPU resources.
 
+Use the top menu to configure the JSONL data source and refresh interval. The language selector
+is on the right of the header.
+
+The classroom overview summarizes student IDs currently in view. Select an ID under student
+details to see its latest state, cues, and in-memory face preview. IDs are session-local and are
+not verified school IDs. Up to 64 face previews are retained in memory and cleared when the camera
+stops. Historical JSONL results do not contain face images.
+
 To let other devices on the LAN open the page, allow inbound TCP port 8501 in the host firewall.
 In an elevated PowerShell, create a firewall rule:
 
@@ -173,22 +181,9 @@ a blink or lowered brow still does not prove fatigue or confusion. Unsupported e
 confidence threshold, marked as a low-confidence candidate for verification. Cognitive load is
 always `无法判断` with current inputs.
 
-### Calibrate cues from live video
-
-The dashboard's live-camera panel includes a cue-calibration section. Start the camera, select the
-anonymous track to calibrate, collect a natural baseline for about 10 seconds, then select each of
-皱眉, 闭眼, and 低头 while demonstrating that cue for about 3 seconds. Switch back to baseline
-between demonstrations and repeat each cue 3-5 times. Calibration collects per-observation scores
-in memory; it does not save frames, crops, or identities. Review the baseline P95 and action P10
-values before saving. A cue is saved only when its baseline and action distributions separate and
-its baseline noise duration is shorter than its action duration. Otherwise, collect more examples
-or improve lighting and face visibility; no threshold is guessed for overlapping data.
-
-Saved settings are written to the local, git-ignored `configs/cue_calibration.yaml` sidecar and are
-loaded by the dashboard and the CLI when using `configs/default.yaml`. Stop and restart the camera
-after saving to apply changes to a running session. Thresholds and persistence durations are
-individual for brow lowering, bilateral eye closure, and head-down cues. These settings calibrate
-observable signals only; they do not validate a student's attention, understanding, or fatigue.
+Existing settings in the local, git-ignored `configs/cue_calibration.yaml` sidecar remain available
+to the dashboard and CLI when using `configs/default.yaml`. They calibrate observable signals only;
+they do not validate a student's attention, understanding, or fatigue.
 
 The camera panel can select YuNet (default) or SCRFD-2.5G. SCRFD requires an independently
 licensed ONNX weight file at `models/weights/scrfd_2.5g.onnx`; it is not bundled or

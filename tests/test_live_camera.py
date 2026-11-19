@@ -9,6 +9,7 @@ import numpy as np
 
 from classroom_emotion.domain import ClassroomState, FaceCues
 from classroom_emotion.live_camera import (
+    LIVE_FACE_PREVIEW_LIMIT,
     BrowserCameraProcessor,
     LiveCameraSession,
     _format_overlay_label,
@@ -49,6 +50,272 @@ class LiveCameraPreviewTests(unittest.TestCase):
         snapshot = processor.snapshot()
         self.assertEqual(snapshot["capture_width"], 2560)
         self.assertEqual(snapshot["capture_height"], 1440)
+
+    def test_browser_snapshot_reports_only_active_overlay_ids(self) -> None:
+        processor = BrowserCameraProcessor(
+            client_id="client-active-tracks",
+            detector_model="detector.onnx",
+            emotion_model="emotion.onnx",
+            identity_model="missing-identity.xml",
+            device="CPU",
+            output_path="client-active-tracks.jsonl",
+            language="zh",
+            detector_type="yunet",
+            json_endpoint=None,
+        )
+        processor._overlays = {
+            1: ((0.0, 0.0, 10.0, 10.0), "first", 0.0, None),
+            4: ((20.0, 20.0, 30.0, 30.0), "second", 2.0, None),
+        }
+        _update_track_overlays(
+            SimpleNamespace(timestamp_seconds=2.1),
+            TrackingResult(
+                boxes=np.asarray([[20.0, 20.0, 30.0, 30.0]], dtype=np.float32),
+                scores=np.asarray([0.9], dtype=np.float32),
+                track_ids=np.asarray([4], dtype=np.int64),
+            ),
+            processor._overlays,
+            "zh",
+        )
+
+        self.assertEqual(processor.snapshot()["active_track_ids"], (4,))
+
+    def test_running_browser_snapshot_reports_actual_identity_backend(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            identity_path = Path(temporary_directory) / "identity.xml"
+            processor = BrowserCameraProcessor(
+                client_id="client-identity-status",
+                detector_model="detector.onnx",
+                emotion_model="emotion.onnx",
+                identity_model=str(identity_path),
+                device="CPU",
+                output_path="client-identity-status.jsonl",
+                language="zh",
+                detector_type="yunet",
+                json_endpoint=None,
+            )
+            processor._pipeline = object()
+            identity_path.touch()
+            identity_path.with_suffix(".bin").touch()
+
+            self.assertFalse(processor.snapshot()["identity_reidentification"])
+            processor._identity_reidentification = True
+            self.assertTrue(processor.snapshot()["identity_reidentification"])
+
+    def test_browser_snapshot_keeps_bounded_face_preview_in_memory(self) -> None:
+        try:
+            import cv2
+        except ImportError:
+            self.skipTest("OpenCV is required for face preview encoding")
+
+        processor = BrowserCameraProcessor(
+            client_id="client-face-preview",
+            detector_model="detector.onnx",
+            emotion_model="emotion.onnx",
+            identity_model="missing-identity.xml",
+            device="CPU",
+            output_path="client-face-preview.jsonl",
+            language="zh",
+            detector_type="yunet",
+            json_endpoint=None,
+        )
+        processor._current_frame = np.full((80, 100, 3), (0, 0, 255), dtype=np.uint8)
+        record = SimpleNamespace(
+            track_id=7,
+            box=(10.0, 20.0, 60.0, 60.0),
+            timestamp_seconds=1.5,
+            estimate=SimpleNamespace(
+                state=ClassroomState.ATTENTIVE,
+                primary_state="认真听讲候选",
+                visual_evidence="中性表情线索",
+                teacher_advice="结合课堂互动核实",
+            ),
+        )
+
+        processor._remember_live_record(record)
+        snapshot = processor.snapshot()
+        preview = snapshot["recent_records"][0]
+        image = cv2.imdecode(
+            np.frombuffer(preview["face_jpeg"], dtype=np.uint8), cv2.IMREAD_COLOR
+        )
+
+        self.assertEqual(preview["track_id"], 7)
+        self.assertEqual(preview["state"], "attentive")
+        self.assertEqual(preview["primary_state"], "认真听讲候选")
+        self.assertEqual(len(preview["recorded_at"]), 19)
+        self.assertEqual(image.shape[:2], (40, 50))
+        processor.close()
+        self.assertEqual(processor.snapshot()["recent_records"], [])
+
+    def test_browser_preview_keeps_sharpest_face_and_updates_emotion(self) -> None:
+        processor = BrowserCameraProcessor(
+            client_id="client-best-face",
+            detector_model="detector.onnx",
+            emotion_model="emotion.onnx",
+            identity_model="missing-identity.xml",
+            device="CPU",
+            output_path="client-best-face.jsonl",
+            language="zh",
+            detector_type="yunet",
+            json_endpoint=None,
+        )
+        estimate = SimpleNamespace(
+            state=ClassroomState.ATTENTIVE,
+            probabilities={"neutral": 1.0},
+            primary_state="初始状态",
+        )
+        record = SimpleNamespace(
+            track_id=7,
+            box=(0.0, 0.0, 64.0, 64.0),
+            timestamp_seconds=1.0,
+            estimate=estimate,
+        )
+        checker = (np.indices((64, 64)).sum(axis=0) % 2 * 80).astype(np.uint8)
+        processor._current_frame = np.repeat(checker[:, :, None], 3, axis=2)
+        processor._remember_live_record(record)
+        initial = processor.snapshot()["recent_records"][0]
+
+        processor._current_frame = np.zeros((64, 64, 3), dtype=np.uint8)
+        record.timestamp_seconds = 2.0
+        estimate.probabilities = {"happy": 1.0}
+        estimate.primary_state = "更新状态"
+        processor._remember_live_record(record)
+        updated = processor.snapshot()["recent_records"]
+
+        self.assertEqual(len(updated), 1)
+        self.assertEqual(updated[0]["face_jpeg"], initial["face_jpeg"])
+        self.assertEqual(updated[0]["probabilities"], {"happy": 1.0})
+        self.assertEqual(updated[0]["primary_state"], "更新状态")
+        self.assertEqual(updated[0]["timestamp_seconds"], 2.0)
+
+        processor._current_frame = np.clip(
+            processor._current_frame.astype(np.int16)
+            + np.repeat(checker[:, :, None], 3, axis=2) * 2,
+            0,
+            255,
+        ).astype(np.uint8)
+        processor._remember_live_record(record)
+        sharper = processor.snapshot()["recent_records"][0]
+        self.assertGreater(sharper["face_quality"], initial["face_quality"])
+        self.assertNotEqual(sharper["face_jpeg"], initial["face_jpeg"])
+
+    def test_browser_preview_limit_keeps_active_students(self) -> None:
+        processor = BrowserCameraProcessor(
+            client_id="client-preview-limit",
+            detector_model="detector.onnx",
+            emotion_model="emotion.onnx",
+            identity_model="missing-identity.xml",
+            device="CPU",
+            output_path="client-preview-limit.jsonl",
+            language="zh",
+            detector_type="yunet",
+            json_endpoint=None,
+        )
+        processor._current_frame = np.zeros((32, 32, 3), dtype=np.uint8)
+        estimate = SimpleNamespace(state=ClassroomState.ATTENTIVE, primary_state="状态")
+        record = SimpleNamespace(
+            track_id=1,
+            box=(0.0, 0.0, 32.0, 32.0),
+            timestamp_seconds=1.0,
+            estimate=estimate,
+        )
+        for track_id in range(1, LIVE_FACE_PREVIEW_LIMIT + 1):
+            record.track_id = track_id
+            processor._remember_live_record(record)
+        processor._overlays = {
+            track_id: ((0.0, 0.0, 32.0, 32.0), "", 1.0, None)
+            for track_id in range(1, LIVE_FACE_PREVIEW_LIMIT + 2)
+            if track_id != 40
+        }
+        record.track_id = LIVE_FACE_PREVIEW_LIMIT + 1
+        processor._remember_live_record(record)
+
+        ids = {item["track_id"] for item in processor.snapshot()["recent_records"]}
+        self.assertEqual(len(ids), LIVE_FACE_PREVIEW_LIMIT)
+        self.assertNotIn(40, ids)
+        self.assertIn(1, ids)
+        self.assertIn(LIVE_FACE_PREVIEW_LIMIT + 1, ids)
+
+    def test_browser_preview_tracks_continuous_state_duration(self) -> None:
+        processor = BrowserCameraProcessor(
+            client_id="client-state-duration",
+            detector_model="detector.onnx",
+            emotion_model="emotion.onnx",
+            identity_model="missing-identity.xml",
+            device="CPU",
+            output_path="client-state-duration.jsonl",
+            language="zh",
+            detector_type="yunet",
+            json_endpoint=None,
+        )
+        processor._current_frame = np.zeros((64, 64, 3), dtype=np.uint8)
+        estimate = SimpleNamespace(
+            state=ClassroomState.HEAD_DOWN_CUE,
+            primary_state="持续低头姿态候选（原因未知，需课堂核实）",
+            evidence=(),
+        )
+        record = SimpleNamespace(
+            track_id=7,
+            box=(0.0, 0.0, 64.0, 64.0),
+            timestamp_seconds=1.0,
+            estimate=estimate,
+        )
+
+        processor._remember_live_record(record)
+        self.assertEqual(processor.snapshot()["recent_records"][0]["state_duration_seconds"], 0.0)
+        record.timestamp_seconds = 3.9
+        processor._remember_live_record(record)
+        self.assertAlmostEqual(
+            processor.snapshot()["recent_records"][0]["state_duration_seconds"], 2.9
+        )
+        record.timestamp_seconds = 4.0
+        processor._remember_live_record(record)
+        self.assertEqual(processor.snapshot()["recent_records"][0]["state_duration_seconds"], 3.0)
+
+        record.timestamp_seconds = 5.0
+        estimate.state = ClassroomState.CONFUSION_CUE
+        estimate.primary_state = "困惑/未听懂候选线索（需课堂核实）"
+        processor._remember_live_record(record)
+        self.assertEqual(processor.snapshot()["recent_records"][0]["state_duration_seconds"], 0.0)
+
+        record.timestamp_seconds = 6.0
+        estimate.evidence = ("cold_start",)
+        processor._remember_live_record(record)
+        record.timestamp_seconds = 7.0
+        estimate.evidence = ()
+        processor._remember_live_record(record)
+        self.assertEqual(processor.snapshot()["recent_records"][0]["state_duration_seconds"], 0.0)
+
+    def test_browser_preview_merges_identity_records_and_keeps_sharpest_face(self) -> None:
+        processor = BrowserCameraProcessor(
+            client_id="client-merge-face",
+            detector_model="detector.onnx",
+            emotion_model="emotion.onnx",
+            identity_model="missing-identity.xml",
+            device="CPU",
+            output_path="client-merge-face.jsonl",
+            language="zh",
+            detector_type="yunet",
+            json_endpoint=None,
+        )
+        processor._writer = SimpleNamespace(remap_track_id=lambda old, new: None)
+        processor._recent_records = [
+            {"track_id": 1, "timestamp_seconds": 1.0, "face_quality": 10.0, "face_jpeg": b"a"},
+            {"track_id": 2, "timestamp_seconds": 2.0, "face_quality": 20.0, "face_jpeg": b"b"},
+        ]
+        processor._overlays = {
+            1: ((0.0, 0.0, 10.0, 10.0), "first", 1.0, None),
+            2: ((0.0, 0.0, 10.0, 10.0), "second", 2.0, None),
+        }
+
+        processor._remap_track_id(2, 1)
+
+        records = processor.snapshot()["recent_records"]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["track_id"], 1)
+        self.assertEqual(records[0]["face_jpeg"], b"b")
+        self.assertEqual(records[0]["timestamp_seconds"], 2.0)
+        self.assertEqual(processor.snapshot()["active_track_ids"], (1,))
 
     def test_mirror_box_maps_face_coordinates_horizontally(self) -> None:
         self.assertEqual(_mirror_box((10.0, 20.0, 40.0, 60.0), 100), (60, 20, 90, 60))
@@ -346,7 +613,7 @@ class LiveCameraPreviewTests(unittest.TestCase):
             cues=FaceCues(head_pitch_degrees=-24.2),
         )
 
-        self.assertEqual(label, "#4  持续低头姿态候选 Pitch -24.2°")
+        self.assertEqual(label, "#4  持续低头姿态线索 Pitch -24.2°")
 
     def test_phone_use_overlay_is_clearly_a_candidate(self) -> None:
         label = _format_overlay_label(
@@ -358,7 +625,7 @@ class LiveCameraPreviewTests(unittest.TestCase):
             cues=FaceCues(head_pitch_degrees=-24.2),
         )
 
-        self.assertEqual(label, "#4  疑似低头看手机/屏幕候选 Pitch -24.2°")
+        self.assertEqual(label, "#4  疑似低头看手机/屏幕 Pitch -24.2°")
 
     def test_cold_start_overlay_shows_window_warmup_not_unknown(self) -> None:
         label = _format_overlay_label(

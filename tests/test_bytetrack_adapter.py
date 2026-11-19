@@ -419,6 +419,30 @@ class ByteTrackAdapterTests(unittest.TestCase):
         tracker.clear_identity_memory()
         self.assertEqual(tracker._identity_gallery, {})
 
+    def test_spatial_reentry_does_not_override_conflicting_face_features(self) -> None:
+        box = np.asarray([[10.0, 20.0, 110.0, 120.0]], dtype=np.float32)
+        score = np.asarray([0.9], dtype=np.float32)
+
+        class ReentryBackend:
+            def __init__(self) -> None:
+                self.update_count = 0
+
+            def update(self, boxes, scores):
+                self.update_count += 1
+                if self.update_count == 1:
+                    return TrackingResult(box, score, np.asarray([7], dtype=np.int64))
+                if self.update_count == 2:
+                    return TrackingResult.empty()
+                return TrackingResult(box, score, np.asarray([8], dtype=np.int64))
+
+        tracker = ByteTrackAdapter(frame_rate=2, backend=ReentryBackend())
+        first = tracker.update(box, score, np.asarray([[1.0, 0.0]], dtype=np.float32))
+        tracker.update(np.empty((0, 4), dtype=np.float32), np.empty(0, dtype=np.float32))
+        second = tracker.update(box, score, np.asarray([[0.0, 1.0]], dtype=np.float32))
+
+        self.assertEqual(first.track_ids.tolist(), [1])
+        self.assertEqual(second.track_ids.tolist(), [2])
+
     def test_appearance_matching_rejects_ambiguous_gallery_match(self) -> None:
         boxes = np.asarray([[0, 0, 100, 100], [500, 0, 600, 100]], dtype=np.float32)
         far_box = np.asarray([[1500, 900, 1600, 1000]], dtype=np.float32)

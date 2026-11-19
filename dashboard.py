@@ -14,6 +14,7 @@ import streamlit as st
 from classroom_emotion.config import load_config
 
 CAMERA_INPUT = load_config("configs/default.yaml").input
+LIVE_STATE_VERIFY_DISPLAY_SECONDS = 3.0
 OPENVINO_EMOTION_MODEL = Path("models/weights/hsemotion_openvino.xml")
 DEFAULT_EMOTION_MODEL = (
     str(OPENVINO_EMOTION_MODEL)
@@ -31,19 +32,17 @@ TEXT = {
         "path_help": "填写 analyze 命令中 --output 指定的路径。相对路径以项目根目录为准。",
         "refresh": "自动刷新",
         "refresh_option": "每 {seconds} 秒",
-        "privacy": "启动后由此浏览器访问本机摄像头；画面发送到服务器推理，不保存原始视频。",
-        "eyebrow": "课堂 / 状态观察",
+        "privacy": "画面发送至服务器分析，不保存原始画面；人脸预览停止后清除。",
         "title": "课堂状态看板",
-        "subtitle": "匿名轨迹与时序状态 · 本机 JSONL 监控",
         "mapping_title": "线索说明与判断边界",
         "mapping_rows": [
             "系统输出面部表情模型概率和有限的面部/头部线索，不直接测量学习状态。",
-            "候选观察是启发式结果，需结合课堂任务、互动或作答核实。",
+            "观察结果是启发式线索，需结合课堂任务、互动或作答核实。",
             "系统不能据此判断是否听懂、专注、认知负荷或实际使用手机；证据不足时保留“证据不足”。",
         ],
         "mapping_temporal": (
             "时序规则：3 秒滑动窗口对情绪概率取均值，至少 4 条有效观测；"
-            "候选观察需连续稳定 1.2 秒才切换。"
+            "新状态需连续稳定 1.2 秒才切换。"
         ),
         "recent_write": "近期有写入",
         "no_recent_write": "历史结果 · 暂无新写入",
@@ -51,21 +50,21 @@ TEXT = {
         "missing_file": "尚未找到结果文件：{path}。请先运行 analyze 命令并确认 --output 路径。",
         "read_error": "无法读取结果文件：{error}",
         "empty_file": "结果文件已创建，等待可用的人脸观测记录。",
-        "tracks": "文件轨迹数",
+        "tracks": "文件学生 ID 数",
         "observations": "文件观测数",
         "video_time": "视频时间",
         "latest_frame": "最新帧",
         "seconds": "秒",
         "skipped": "跳过了 {count} 行无效或尚未写完的 JSONL 记录。",
         "state_distribution": "当前教学观察分布",
-        "track_states": "各轨迹最近观察",
-        "track_filter": "筛选轨迹",
+        "track_states": "各学生 ID 最近观察",
+        "track_filter": "筛选学生 ID",
         "track_filter_all": "全部",
-        "track_filter_candidate": "候选观察",
+        "track_filter_candidate": "可用线索",
         "track_filter_unknown": "证据不足",
-        "no_tracks_for_filter": "当前筛选条件下没有轨迹。",
-        "track_id": "轨迹 ID",
-        "state": "候选观察",
+        "no_tracks_for_filter": "当前筛选条件下没有学生 ID。",
+        "track_id": "学生 ID",
+        "state": "状态",
         "visual_evidence": "线索说明",
         "secondary_state": "次要观察",
         "no_secondary_state": "无",
@@ -79,23 +78,80 @@ TEXT = {
         "head_pose_angles": "头部姿态角（Pitch/Yaw/Roll）",
         "facial_cues_title": "面部动作线索",
         "cue_unavailable": "未测得",
-        "cue_triggered": "候选触发",
+        "cue_triggered": "线索触发",
         "cue_below_threshold": "未达阈值",
         "timestamp": "时间（秒）",
         "emotion_trend": "面部表情模型概率（不代表学习状态）",
         "recent_observations": "最近观测",
+        "records_title": "课堂观察记录",
+        "record_category": "记录分类",
+        "record_classroom": "课堂线索",
+        "record_attention": "低头/分心线索",
+        "record_insufficient": "证据不足",
+        "record_details": "查看线索与建议",
+        "record_time": "{seconds:.1f} 秒 · 第 {frame} 帧",
+        "record_empty": "当前分类下暂无观察记录。",
+        "record_track_note": "学生 ID 仅在本次分析中有效，不代表已验证身份或学校学号。",
         "frame": "帧",
         "unknown": "未分类",
         "disclaimer": (
-            "本看板只报告可见线索和面部表情模型输出，不代表学生真实心理或学习状态。"
-            "头部姿态角是基于五点关键点和近似相机参数的粗略估计，不代表视线、手机使用或心理状态；"
-            "眼睑/眉部 blendshape 只是候选线索。"
-            "认知负荷无法据此判断；教学建议需结合课堂表现核实。"
-            "轨迹 ID 只在本次运行中有效。"
+            "状态仅为视觉线索，不代表真实心理、认知负荷或学习表现，需结合课堂观察核实。"
         ),
         "source": "数据文件",
-        "state_count": "轨迹数",
+        "state_count": "学生 ID 数",
         "camera_title": "实时摄像头",
+        "live_records_title": "实时学生记录",
+        "live_student_id": "学生 ID",
+        "live_state": "当前状态",
+        "live_sampling": "采集中",
+        "live_records_empty": "暂无学生记录",
+        "live_records_note": "会话内匿名 ID；人脸预览停止后清除，不保存视频。",
+        "results_waiting": "暂无分析结果",
+        "live_face_alt": "匿名学生 ID 的人脸预览",
+        "menu_title": "设置",
+        "save_settings": "保存设置",
+        "settings_saved": "设置已保存并生效。",
+        "settings_pending": "有未保存的更改",
+        "settings_clean": "已保存，无更改",
+        "discard_settings": "放弃更改",
+        "task_summary": "本次任务主要状态",
+        "task_samples": "观察记录",
+        "task_span": "观察时间范围",
+        "task_share": "记录占比",
+        "task_trend": "本次任务状态趋势",
+        "task_time": "任务时间（秒）",
+        "task_distribution": "本次任务状态占比",
+        "class_task": "本次任务",
+        "class_recording": "录制中",
+        "class_students": "本次任务学生数",
+        "class_samples": "全班观察记录",
+        "class_trend": "课堂状态占比趋势",
+        "refresh_help": "看板数据的更新间隔，不影响摄像头采集帧率。",
+        "detector_type_help": "选择人脸检测算法，切换时会同步更新默认模型路径。",
+        "device_help": "选择运行模型的设备；GPU 需要兼容的显卡和驱动。",
+        "detector_model_help": "人脸检测模型文件路径，需与所选检测器匹配。",
+        "emotion_model_help": "表情分类模型文件路径。输出仅为视觉线索。",
+        "identity_model_help": "用于跨帧匹配匿名学生 ID，不用于确认真实身份。",
+        "settings_help": "在这里统一调整数据来源、刷新频率、检测模型和推理设备。",
+        "overview_title": "课堂总览",
+        "overview_live": "当前画面",
+        "overview_history": "历史结果",
+        "overview_waiting": "等待数据",
+        "overview_students": "学生 ID 数",
+        "overview_observed": "已有状态",
+        "overview_pending": "待观察",
+        "overview_distribution": "状态分布",
+        "overview_share": "占比",
+        "overview_empty": "暂无可显示的学生状态。",
+        "student_detail_title": "学生详情",
+        "student_select": "选择学生 ID",
+        "student_select_placeholder": "选择一个学生 ID",
+        "student_select_empty": "暂无可选择的学生 ID。",
+        "student_live_status": "实时状态",
+        "student_history_status": "最近记录状态",
+        "student_last_seen": "最近更新",
+        "student_face_missing": "暂无人脸图片。",
+        "student_face_history_missing": "历史结果未保存人脸图片。",
         "camera_index": "摄像头编号",
         "detector_type": "人脸检测器",
         "device": "推理设备",
@@ -103,7 +159,7 @@ TEXT = {
         "emotion_model": "情绪模型",
         "identity_model": "身份重识别模型",
         "identity_warning": (
-            "人脸重识别模型 XML/BIN 未完整提供；ID 仅依赖短时轨迹关联，"
+            "人脸重识别模型 XML/BIN 未完整提供；学生 ID 仅依赖短时画面关联，"
             "离开画面、遮挡或换位置后可能变化。"
         ),
         "identity_scope": (
@@ -126,31 +182,6 @@ TEXT = {
         "camera_stopped_detail": "分析已结束。结果保存在 {path}，可在下方查看。",
         "camera_error_detail": "请检查摄像头权限、HTTPS、模型文件路径和推理设备后重试。",
         "confirm_output_warning": "再次点击将清空并覆盖 `{path}`；原始视频不会保存。",
-        "calibration_title": "真实画面线索校准",
-        "calibration_track": "校准轨迹",
-        "calibration_phase": "采样阶段",
-        "calibration_phase_off": "暂停采集",
-        "calibration_phase_baseline": "自然基线",
-        "calibration_phase_frown": "皱眉",
-        "calibration_phase_eyes_closed": "闭眼",
-        "calibration_phase_head_down": "低头",
-        "calibration_instructions": (
-            "先选自然基线并保持自然状态约 10 秒（可自然眨眼、轻微转头）；"
-            "再切换到每种动作，保持约 3 秒后切回基线，重复 3-5 次。"
-            "只采集本人主动演示的动作，不采集或保存原始视频。"
-        ),
-        "calibration_waiting_track": "摄像头运行并检测到人脸后，才能开始校准。",
-        "calibration_counts": "当前已采集 {count} 条原始线索观测。",
-        "calibration_threshold": "建议分数阈值",
-        "calibration_duration": "建议最短持续时间（秒）",
-        "calibration_baseline": "基线 P95",
-        "calibration_target": "动作 P10",
-        "calibration_samples": "基线/动作样本数",
-        "calibration_warning": "尚无可靠建议：{warning}",
-        "calibration_save": "保存可用校准结果",
-        "calibration_saved": "已保存 {cues} 的校准值。停止并重新开启摄像头后生效。",
-        "calibration_no_results": "目前没有可保存的线索；请补采缺少的阶段或改善画面条件。",
-        "calibration_saved_cues": "皱眉、闭眼、低头",
         "camera_starting": "正在启动",
         "camera_running": "实时分析中",
         "camera_stopping": "正在停止",
@@ -175,11 +206,10 @@ TEXT = {
         "refresh_option": "Every {seconds}s",
         "privacy": (
             "The browser accesses its own camera after you start. Frames are sent to the "
-            "server for inference; raw video is not saved."
+            "server for inference; raw video and face images are not saved. Face previews "
+            "stay in this session's memory and are cleared when the camera stops."
         ),
-        "eyebrow": "CLASSROOM / OBSERVATION",
         "title": "Classroom state monitor",
-        "subtitle": "Anonymous tracks and temporal states · Local JSONL monitor",
         "mapping_title": "Cue interpretation limits",
         "mapping_rows": [
             "The system reports face-expression probabilities and limited facial/head cues; "
@@ -200,20 +230,20 @@ TEXT = {
         "missing_file": "Results file not found: {path}. Run analyze and check its --output path.",
         "read_error": "Could not read results file: {error}",
         "empty_file": "Results file exists. Waiting for usable face observations.",
-        "tracks": "Tracks in file",
+        "tracks": "Student IDs in file",
         "observations": "Observations in file",
         "video_time": "Video time",
         "latest_frame": "Latest frame",
         "seconds": "s",
         "skipped": "Skipped {count} invalid or incomplete JSONL records.",
         "state_distribution": "Current teaching observations",
-        "track_states": "Latest observation by track",
-        "track_filter": "Filter tracks",
+        "track_states": "Latest observation by student ID",
+        "track_filter": "Filter student IDs",
         "track_filter_all": "All",
         "track_filter_candidate": "Candidate observations",
         "track_filter_unknown": "Insufficient evidence",
-        "no_tracks_for_filter": "No tracks match this filter.",
-        "track_id": "Track ID",
+        "no_tracks_for_filter": "No student IDs match this filter.",
+        "track_id": "Student ID",
         "state": "Candidate observation",
         "visual_evidence": "Cue summary",
         "secondary_state": "Secondary observation",
@@ -233,20 +263,76 @@ TEXT = {
         "timestamp": "Time (s)",
         "emotion_trend": "Face-expression model probabilities (not learning state)",
         "recent_observations": "Recent observations",
+        "records_title": "Classroom observation records",
+        "record_category": "Record category",
+        "record_classroom": "Classroom cues",
+        "record_attention": "Head-down/distraction cues",
+        "record_insufficient": "Insufficient evidence",
+        "record_details": "View cues and suggestions",
+        "record_time": "{seconds:.1f}s · frame {frame}",
+        "record_empty": "No observations in this category.",
+        "record_track_note": "Student IDs are valid only for this run and are not verified identities or school IDs.",
         "frame": "Frame",
         "unknown": "Unknown",
         "disclaimer": (
-            "This dashboard reports visible cues and face-expression model outputs, "
-            "not a student's actual psychological or learning state. "
-            "Head-pose angles are coarse estimates from five landmarks and "
-            "approximate camera intrinsics; they do not indicate gaze, phone use, "
-            "or mental state. Eyelid/brow blendshapes are candidate cues. "
-            "cognitive load cannot be determined. Verify suggestions against classroom work. "
-            "Track IDs only last for this run."
+            "Visual cues only, not verified mental state, cognitive load, or learning performance. "
+            "Verify against classroom observations."
         ),
         "source": "Source file",
-        "state_count": "Tracks",
+        "state_count": "Student IDs",
         "camera_title": "Live camera",
+        "live_records_title": "Live student records",
+        "live_student_id": "Student ID",
+        "live_state": "Current state",
+        "live_sampling": "Collecting observations",
+        "live_records_empty": "No student records",
+        "live_records_note": "Session-local anonymous IDs. Face previews clear on stop; video is not saved.",
+        "results_waiting": "No analysis results yet",
+        "live_face_alt": "Face preview for anonymous student ID",
+        "menu_title": "Settings",
+        "save_settings": "Save settings",
+        "settings_saved": "Settings saved and applied.",
+        "settings_pending": "Unsaved changes",
+        "settings_clean": "Saved, no changes",
+        "discard_settings": "Discard changes",
+        "task_summary": "Predominant state this session",
+        "task_samples": "Observations",
+        "task_span": "Observation time range",
+        "task_share": "Observation share",
+        "task_trend": "Session state timeline",
+        "task_time": "Session time (seconds)",
+        "task_distribution": "Session state distribution",
+        "class_task": "Current session",
+        "class_recording": "Recording",
+        "class_students": "Students in this session",
+        "class_samples": "Class observations",
+        "class_trend": "Class state share over time",
+        "refresh_help": "Dashboard update interval; does not change the camera frame rate.",
+        "detector_type_help": "Face detection algorithm. Switching updates its default model path.",
+        "device_help": "Model inference device. GPU requires compatible hardware and drivers.",
+        "detector_model_help": "Face detection model path; must match the selected detector.",
+        "emotion_model_help": "Facial expression model path. Outputs are visual cues only.",
+        "identity_model_help": "Matches anonymous student IDs across frames, not real identities.",
+        "settings_help": "Manage the data source, refresh rate, detection models, and inference device here.",
+        "overview_title": "Classroom overview",
+        "overview_live": "Live view",
+        "overview_history": "Historical results",
+        "overview_waiting": "Waiting for data",
+        "overview_students": "Student IDs",
+        "overview_observed": "With a state",
+        "overview_pending": "Pending",
+        "overview_distribution": "State distribution",
+        "overview_share": "Share",
+        "overview_empty": "No student states to display.",
+        "student_detail_title": "Student details",
+        "student_select": "Select student ID",
+        "student_select_placeholder": "Select a student ID",
+        "student_select_empty": "No student IDs available.",
+        "student_live_status": "Live state",
+        "student_history_status": "Last recorded state",
+        "student_last_seen": "Last updated",
+        "student_face_missing": "No face image available.",
+        "student_face_history_missing": "Face images are not saved in historical results.",
         "camera_index": "Camera index",
         "detector_type": "Face detector",
         "device": "Inference device",
@@ -289,37 +375,6 @@ TEXT = {
         "confirm_output_warning": (
             "Click again to clear and replace `{path}`. Raw video is not saved."
         ),
-        "calibration_title": "Calibrate cues from live video",
-        "calibration_track": "Calibration track",
-        "calibration_phase": "Sampling phase",
-        "calibration_phase_off": "Pause collection",
-        "calibration_phase_baseline": "Natural baseline",
-        "calibration_phase_frown": "Frown",
-        "calibration_phase_eyes_closed": "Eyes closed",
-        "calibration_phase_head_down": "Head down",
-        "calibration_instructions": (
-            "Collect a natural baseline for about 10 seconds (blink and move naturally). "
-            "For each cue, hold it for about 3 seconds, switch back to baseline, and repeat "
-            "3-5 times. Only demonstrate your own actions; raw video is not saved."
-        ),
-        "calibration_waiting_track": (
-            "Start the camera and wait for a detected face before calibrating."
-        ),
-        "calibration_counts": "Collected {count} raw cue observations.",
-        "calibration_threshold": "Suggested score threshold",
-        "calibration_duration": "Suggested minimum duration (s)",
-        "calibration_baseline": "Baseline P95",
-        "calibration_target": "Action P10",
-        "calibration_samples": "Baseline/action samples",
-        "calibration_warning": "No reliable recommendation yet: {warning}",
-        "calibration_save": "Save usable calibration results",
-        "calibration_saved": (
-            "Saved settings for {cues}. Stop and restart the camera to apply them."
-        ),
-        "calibration_no_results": (
-            "Nothing is ready to save. Collect missing phases or improve capture conditions."
-        ),
-        "calibration_saved_cues": "frown, eye closure, head down",
         "camera_starting": "Starting",
         "camera_running": "Analyzing live video",
         "camera_stopping": "Stopping",
@@ -335,13 +390,13 @@ TEXT = {
 
 STATE_LABELS = {
     "zh": {
-        "engaged": "积极参与/感兴趣候选",
-        "attentive": "认真听讲候选",
-        "confused": "困惑/未听懂候选（需核实）",
-        "bored_drowsy_risk": "走神/困倦/无聊候选（需核实）",
-        "confusion_cue": "困惑候选线索（需核实）",
-        "head_down_cue": "头部角度偏低线索（需核实）",
-        "phone_use_cue": "疑似低头看手机/屏幕候选（需核实）",
+        "engaged": "积极参与/感兴趣",
+        "attentive": "认真听讲",
+        "confused": "困惑/未听懂（需核实）",
+        "bored_drowsy_risk": "走神/困倦/无聊（需核实）",
+        "confusion_cue": "困惑（需核实）",
+        "head_down_cue": "头部角度偏低（需核实）",
+        "phone_use_cue": "疑似低头看手机/屏幕（需核实）",
         "unknown": "证据不足",
     },
     "en": {
@@ -359,14 +414,14 @@ STATE_LABELS = {
 EDUCATIONAL_STATE_LABELS = {
     "zh": {
         "证据不足": "证据不足",
-        "积极参与/感兴趣候选（表情线索）": "积极参与/感兴趣候选",
-        "认真听讲候选（中性表情线索）": "认真听讲候选",
-        "低头看屏幕/疑似使用手机候选（需核实）": "疑似低头看手机/屏幕候选（需核实）",
-        "持续低头姿态候选（原因未知，需课堂核实）": "持续低头姿态候选（需核实）",
-        "低头伴随持续闭眼候选（困倦或休息等原因需核实）": "低头伴随持续闭眼（困倦候选，需核实）",
-        "持续闭眼候选（困倦或休息等原因需核实）": "持续闭眼（困倦候选，需核实）",
-        "走神/困倦/无聊候选线索（表情/姿态需核实）": "走神/困倦/无聊候选（需核实）",
-        "困惑/未听懂候选线索（需课堂核实）": "困惑/未听懂候选（需核实）",
+        "积极参与/感兴趣候选（表情线索）": "积极参与/感兴趣",
+        "认真听讲候选（中性表情线索）": "认真听讲",
+        "低头看屏幕/疑似使用手机候选（需核实）": "疑似低头看手机/屏幕（需核实）",
+        "持续低头姿态候选（原因未知，需课堂核实）": "持续低头姿态（需核实）",
+        "低头伴随持续闭眼候选（困倦或休息等原因需核实）": "低头伴随持续闭眼（需核实）",
+        "持续闭眼候选（困倦或休息等原因需核实）": "持续闭眼（需核实）",
+        "走神/困倦/无聊候选线索（表情/姿态需核实）": "走神/困倦/无聊（需核实）",
+        "困惑/未听懂候选线索（需课堂核实）": "困惑/未听懂（需核实）",
     },
     "en": {
         "证据不足": "Insufficient evidence",
@@ -383,137 +438,162 @@ EDUCATIONAL_STATE_LABELS = {
     },
 }
 
-EMOTION_LABELS = {
-    "zh": {
-        "angry": "愤怒",
-        "contempt": "轻蔑",
-        "disgust": "厌恶",
-        "fear": "恐惧",
-        "happy": "开心",
-        "neutral": "中性",
-        "sad": "悲伤",
-        "surprise": "惊讶",
-    },
-    "en": {
-        "angry": "Angry",
-        "contempt": "Contempt",
-        "disgust": "Disgust",
-        "fear": "Fear",
-        "happy": "Happy",
-        "neutral": "Neutral",
-        "sad": "Sad",
-        "surprise": "Surprise",
-    },
-}
-
 st.set_page_config(
     page_title="Classroom State Monitor",
     page_icon="C",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
+)
+
+control_background = "#292827" if st.context.theme.type == "dark" else "#f8f8f7"
+st.html(
+    f"<style>:root {{ --classroom-control-background: {control_background}; }}</style>"
 )
 
 st.markdown(
     """
     <style>
-    :root {
-        --ink: #172b3a;
-        --muted: #53697a;
-        --paper: #f2f6fa;
-        --line: #d4e0ea;
-        --accent: #0071c5;
-        --accent-strong: #005a9c;
+    div:has(> .st-key-app_header) {
+        position: sticky;
+        top: 3.75rem;
+        z-index: 999;
     }
-    .stApp { background: var(--paper); color: var(--ink); }
-    [data-testid="stSidebar"] { background: #e8f0f7; border-right: 1px solid var(--line); }
-    [data-testid="stMetric"] {
-        background: #ffffff;
-        border: 1px solid var(--line);
+    .st-key-app_header {
+        background: #0068b5;
+        padding: 10px 18px;
+        border-radius: 4px;
+    }
+    .st-key-live_student_records,
+    .st-key-monitor_main_content {
+        height: calc(100dvh - 10.5rem) !important;
+        min-height: 240px;
+        flex-basis: auto;
+        flex-shrink: 0;
+        overflow-y: auto;
+        overflow-x: hidden;
+        scrollbar-gutter: stable;
+    }
+    .st-key-refresh_label p,
+    .st-key-detector_label p,
+    .st-key-device_label p {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+    }
+    .st-key-workspace_view_menu button {
+        padding: 0.2rem 0.45rem;
+        border: 1px solid #0068b5;
+        border-radius: 4px;
+        background: #eaf4fb;
+        color: #000000;
+    }
+    .st-key-workspace_view_menu button:hover {
+        background: #dceef9;
+        border-color: #005a9e;
+    }
+    .st-key-workspace_view_menu button p {
+        font-size: 1.75rem;
+        font-weight: 600;
+        line-height: 1.2;
+        color: #000000;
+    }
+    .st-key-student_detail_picker_anchor_zh,
+    .st-key-student_detail_picker_anchor_en {
+        position: relative;
+        overflow: visible;
+        z-index: 10;
+    }
+    .st-key-student_detail_picker_anchor_zh div:has(> .st-key-student_detail_picker_menu_zh),
+    .st-key-student_detail_picker_anchor_en div:has(> .st-key-student_detail_picker_menu_en) {
+        position: absolute !important;
+        top: 44px;
+        left: 0;
+        width: min(400px, calc(100vw - 2rem));
+        max-width: calc(100vw - 2rem);
+        height: 320px;
+        z-index: 1000;
+    }
+    .st-key-student_detail_picker_button_zh button,
+    .st-key-student_detail_picker_button_en button {
+        justify-content: space-between;
+        color: #000000;
+    }
+    .st-key-student_detail_picker_menu_zh,
+    .st-key-student_detail_picker_menu_en {
+        width: 100% !important;
+        max-width: 100%;
+        background: var(--secondary-background-color, #ffffff);
+        border: 1px solid var(--border-color, #d0d5da);
         border-radius: 6px;
-        padding: 14px 16px;
+        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.16);
     }
-    [data-testid="stMetricLabel"] { color: var(--muted); }
-    .intel-logo { display: block; width: 120px; height: 45px; margin-bottom: 18px; }
-    .eyebrow {
-        color: var(--accent);
-        font-family: 'IBM Plex Mono', monospace;
-        font-size: 12px;
-        font-weight: 700;
-        letter-spacing: 0;
-        text-transform: uppercase;
+    .st-key-dashboard_language_menu button,
+    .st-key-dashboard_refresh_menu button,
+    .st-key-live_detector_type_menu button,
+    .st-key-live_camera_device_menu button {
+        justify-content: space-between;
+        text-align: left;
+        background: var(--classroom-control-background);
+        color: inherit;
+        border: 1px solid var(--border-color, #b8bcc2);
+        border-radius: 4px;
+        min-height: 38px;
     }
-    .page-title { color: var(--ink); font-size: 34px; font-weight: 700; margin: 2px 0 0; }
-    .page-subtitle { color: var(--muted); font-size: 14px; margin: 3px 0 18px; }
-    .section-title { color: var(--ink); font-size: 18px; font-weight: 650; margin: 12px 0 4px; }
-    .status-live { color: #0071c5; font-weight: 700; }
-    .status-idle { color: #8a5a13; font-weight: 700; }
+    .st-key-browser_jsonl_path input,
+    .st-key-live_detector_model input,
+    .st-key-live_emotion_model input,
+    .st-key-live_identity_model input,
+    .st-key-live_json_endpoint input {
+        background: var(--classroom-control-background);
+        color: inherit;
+    }
+    .app-brand {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 14px;
+        color: #ffffff;
+        min-height: 40px;
+    }
+    .app-brand-name { font-size: 24px; font-weight: 700; }
+    .app-brand-title { font-size: 16px; font-weight: 600; }
+    .page-title { font-size: 34px; font-weight: 700; margin: 2px 0 0; }
+    .section-title { font-size: 18px; font-weight: 650; margin: 12px 0 4px; }
+    .status-live, .status-idle { font-weight: 700; }
     [data-testid="stProgressBar"] { height: 10px; }
-    button[kind="primary"] { background: var(--accent); border-color: var(--accent); }
-    button[kind="primary"]:hover {
-        background: var(--accent-strong);
-        border-color: var(--accent-strong);
-    }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-with st.sidebar:
-    browser_client_id = st.session_state.setdefault(
-        "browser_camera_client_id", uuid.uuid4().hex[:12]
-    )
-    if "browser_jsonl_path" not in st.session_state:
-        st.session_state.browser_jsonl_path = (
-            f"outputs/live_predictions_{browser_client_id}.jsonl"
-        )
-    previous_processor = st.session_state.get("browser_camera_processor")
-    if previous_processor is not None and previous_processor.is_closed:
-        st.session_state.browser_camera_processor = None
-        st.session_state.browser_jsonl_path = (
-            f"outputs/live_predictions_{browser_client_id}_{uuid.uuid4().hex[:8]}.jsonl"
-        )
-    st.markdown(
-        '<svg class="intel-logo" viewBox="0 0 120 45" role="img" aria-label="Intel">'
-        '<rect width="120" height="45" fill="#0071c5"/>'
-        '<ellipse cx="60" cy="23" rx="52" ry="19" fill="none" stroke="#fff" '
-        'stroke-width="1.5" transform="rotate(-9 60 23)"/>'
-        '<text x="19" y="32" fill="#fff" font-family="Arial, sans-serif" '
-        'font-size="29" font-weight="600">intel</text></svg>',
-        unsafe_allow_html=True,
-    )
-    language_choice = st.selectbox(
-        "语言 / Language",
-        options=["中文", "English"],
-        disabled=st.session_state.get("browser_camera_active", False),
-    )
-    language_code = "zh" if language_choice == "中文" else "en"
-    text = TEXT[language_code]
-    st.markdown(
-        f'<div class="eyebrow">{text["sidebar_eyebrow"]}</div>',
-        unsafe_allow_html=True,
-    )
-    st.subheader(text["sidebar_title"])
-    jsonl_path = st.text_input(
-        text["path"],
-        key="browser_jsonl_path",
-        help=text["path_help"],
-        disabled=st.session_state.get("browser_camera_active", False),
-    )
-    refresh_seconds = st.selectbox(
-        text["refresh"],
-        options=[1, 2, 5],
-        index=0,
-        format_func=lambda value: text["refresh_option"].format(seconds=value),
-    )
-    st.caption(text["privacy"])
-
-st.markdown(f'<div class="eyebrow">{text["eyebrow"]}</div>', unsafe_allow_html=True)
-st.markdown(f'<div class="page-title">{text["title"]}</div>', unsafe_allow_html=True)
-st.markdown(
-    f'<div class="page-subtitle">{text["subtitle"]}</div>',
-    unsafe_allow_html=True,
+browser_client_id = st.session_state.setdefault(
+    "browser_camera_client_id", uuid.uuid4().hex[:12]
 )
-
+if "browser_jsonl_path" not in st.session_state:
+    st.session_state.browser_jsonl_path = f"outputs/live_predictions_{browser_client_id}.jsonl"
+st.session_state.setdefault("live_detector_model", "models/weights/yunet.onnx")
+st.session_state.setdefault("live_emotion_model", DEFAULT_EMOTION_MODEL)
+st.session_state.setdefault(
+    "live_identity_model", "models/weights/face-reidentification-retail-0095.xml"
+)
+st.session_state.setdefault("live_json_endpoint", "")
+st.session_state.setdefault("dashboard_language", "中文")
+st.session_state.setdefault("dashboard_refresh_seconds", 1)
+st.session_state.setdefault("live_detector_type", "yunet")
+st.session_state.setdefault("live_camera_device", "GPU")
+settings_keys = (
+    "browser_jsonl_path", "dashboard_refresh_seconds", "live_detector_type",
+    "live_camera_device", "live_detector_model", "live_emotion_model",
+    "live_identity_model", "live_json_endpoint",
+)
+st.session_state.setdefault(
+    "dashboard_saved_settings",
+    {key: st.session_state[key] for key in settings_keys},
+)
+previous_processor = st.session_state.get("browser_camera_processor")
+if previous_processor is not None and previous_processor.is_closed:
+    st.session_state.browser_camera_processor = None
 
 def _update_detector_path() -> None:
     st.session_state.live_detector_model = (
@@ -523,56 +603,200 @@ def _update_detector_path() -> None:
     )
 
 
+def _save_dashboard_settings() -> None:
+    st.session_state.dashboard_saved_settings = {
+        key: st.session_state[key] for key in settings_keys
+    }
+
+
+def _discard_dashboard_settings() -> None:
+    for key, value in st.session_state.dashboard_saved_settings.items():
+        st.session_state[key] = value
+
+
+def _update_workspace_view() -> None:
+    st.session_state.dashboard_workspace_view = st.session_state.workspace_view_menu
+
+
+with st.container(key="app_header"):
+    menu_column, brand_column, language_column = st.columns(
+        [0.45, 4, 1], gap="small", vertical_alignment="center"
+    )
+    language_choice = language_column.menu_button(
+        st.session_state.dashboard_language,
+        options=["中文", "English"],
+        key="dashboard_language_menu",
+        type="secondary",
+        width="stretch",
+        disabled=st.session_state.get("browser_camera_active", False),
+    )
+    if language_choice is not None:
+        st.session_state.dashboard_language = language_choice
+        st.rerun()
+    language_choice = st.session_state.dashboard_language
+    language_code = "zh" if language_choice == "中文" else "en"
+    text = TEXT[language_code]
+    header_title = "智能教室示例应用" if language_code == "zh" else "Smart classroom demo"
+    brand_column.markdown(
+        '<div class="app-brand"><span class="app-brand-name">intel</span>'
+        f'<span class="app-brand-title">{header_title}</span></div>',
+        unsafe_allow_html=True,
+    )
+    with menu_column:
+        with st.popover(":material/menu:", help=text["menu_title"]):
+            st.subheader(text["menu_title"])
+            st.caption(text["settings_help"])
+            jsonl_path = st.text_input(
+                text["path"],
+                key="browser_jsonl_path",
+                help=text["path_help"],
+                disabled=st.session_state.get("browser_camera_active", False),
+            )
+            with st.container(key="refresh_label"):
+                st.markdown(text["refresh"], help=text["refresh_help"])
+            refresh_choice = st.menu_button(
+                text["refresh_option"].format(seconds=st.session_state.dashboard_refresh_seconds),
+                options=[1, 2, 5],
+                format_func=lambda value: text["refresh_option"].format(seconds=value),
+                key="dashboard_refresh_menu",
+                width="stretch",
+            )
+            if refresh_choice is not None:
+                st.session_state.dashboard_refresh_seconds = refresh_choice
+                st.rerun()
+            refresh_seconds = st.session_state.dashboard_refresh_seconds
+            with st.container(key="detector_label"):
+                st.markdown(text["detector_type"], help=text["detector_type_help"])
+            detector_choice = st.menu_button(
+                "YuNet" if st.session_state.live_detector_type == "yunet" else "SCRFD-2.5G",
+                options=["yunet", "scrfd_2_5g"],
+                format_func=lambda value: "YuNet" if value == "yunet" else "SCRFD-2.5G",
+                key="live_detector_type_menu",
+                disabled=st.session_state.get("browser_camera_active", False),
+                width="stretch",
+            )
+            if detector_choice is not None:
+                st.session_state.live_detector_type = detector_choice
+                _update_detector_path()
+                st.rerun()
+            detector_type = st.session_state.live_detector_type
+            with st.container(key="device_label"):
+                st.markdown(text["device"], help=text["device_help"])
+            device_choice = st.menu_button(
+                st.session_state.live_camera_device,
+                options=["GPU", "CPU"],
+                key="live_camera_device_menu",
+                width="stretch",
+                disabled=st.session_state.get("browser_camera_active", False),
+            )
+            if device_choice is not None:
+                st.session_state.live_camera_device = device_choice
+                st.rerun()
+            device = st.session_state.live_camera_device
+            model_columns = st.columns(2)
+            detector_model = model_columns[0].text_input(
+                text["detector_model"],
+                help=text["detector_model_help"],
+                disabled=st.session_state.get("browser_camera_active", False),
+                key="live_detector_model",
+            )
+            emotion_model = model_columns[1].text_input(
+                text["emotion_model"],
+                help=text["emotion_model_help"],
+                disabled=st.session_state.get("browser_camera_active", False),
+                key="live_emotion_model",
+            )
+            identity_model = st.text_input(
+                text["identity_model"],
+                help=text["identity_model_help"],
+                disabled=st.session_state.get("browser_camera_active", False),
+                key="live_identity_model",
+            )
+            json_endpoint = st.text_input(
+                text["json_endpoint"],
+                help=text["json_endpoint_help"],
+                disabled=st.session_state.get("browser_camera_active", False),
+                key="live_json_endpoint",
+            )
+            settings_dirty = any(
+                st.session_state[key] != st.session_state.dashboard_saved_settings[key]
+                for key in settings_keys
+            )
+            if settings_dirty:
+                st.badge(text["settings_pending"], icon=":material/edit:", color="orange")
+            else:
+                st.badge(text["settings_clean"], icon=":material/check:", color="green")
+            save_column, discard_column = st.columns(2)
+            save_column.button(
+                text["save_settings"],
+                icon=":material/save:",
+                key="dashboard_save_settings",
+                type="primary",
+                width="stretch",
+                disabled=not settings_dirty or st.session_state.get("browser_camera_active", False),
+                on_click=_save_dashboard_settings,
+            )
+            discard_column.button(
+                text["discard_settings"],
+                icon=":material/undo:",
+                key="dashboard_discard_settings",
+                width="stretch",
+                disabled=not settings_dirty,
+                on_click=_discard_dashboard_settings,
+            )
+            st.caption(text["privacy"])
+
+saved_settings = st.session_state.dashboard_saved_settings
+jsonl_path = saved_settings["browser_jsonl_path"]
+refresh_seconds = saved_settings["dashboard_refresh_seconds"]
+detector_type = saved_settings["live_detector_type"]
+device = saved_settings["live_camera_device"]
+detector_model = saved_settings["live_detector_model"]
+emotion_model = saved_settings["live_emotion_model"]
+identity_model = saved_settings["live_identity_model"]
+json_endpoint = saved_settings["live_json_endpoint"]
+
 @st.fragment(run_every=f"{refresh_seconds}s")
-def render_monitor(path_text: str, locale: str) -> None:
+def render_monitor(
+    path_text: str,
+    locale: str,
+    detector_type: str,
+    device: str,
+    detector_model: str,
+    emotion_model: str,
+    identity_model: str,
+    json_endpoint: str,
+) -> None:
+    text = TEXT[locale]
+    main_column, records_column = st.columns([3, 1], gap="medium")
+    with records_column:
+        live_records_panel = st.container(
+            border=True, key="live_student_records"
+        )
+    with main_column, st.container(key="monitor_main_content"):
+        st.markdown(f'<div class="page-title">{text["title"]}</div>', unsafe_allow_html=True)
+        _render_monitor_content(
+            path_text, locale, detector_type, device, detector_model,
+            emotion_model, identity_model, json_endpoint, live_records_panel,
+        )
+
+
+def _render_monitor_content(
+    path_text: str,
+    locale: str,
+    detector_type: str,
+    device: str,
+    detector_model: str,
+    emotion_model: str,
+    identity_model: str,
+    json_endpoint: str,
+    live_records_panel,
+) -> None:
     text = TEXT[locale]
     browser_client_id = st.session_state.browser_camera_client_id
     camera_active = st.session_state.get("browser_camera_active", False)
 
     with st.expander(text["camera_title"], expanded=True):
-        setting_columns = st.columns([1, 0.8, 1.4])
-        detector_type = setting_columns[0].selectbox(
-            text["detector_type"],
-            options=["yunet", "scrfd_2_5g"],
-            index=0,
-            format_func=lambda value: "YuNet" if value == "yunet" else "SCRFD-2.5G",
-            disabled=camera_active,
-            key="live_detector_type",
-            on_change=_update_detector_path,
-        )
-        device = setting_columns[1].selectbox(
-            text["device"],
-            options=["GPU", "CPU"],
-            index=0,
-            disabled=camera_active,
-            key="live_camera_device",
-        )
-        model_columns = setting_columns[2].columns(2)
-        detector_model = model_columns[0].text_input(
-            text["detector_model"],
-            value="models/weights/yunet.onnx",
-            disabled=camera_active,
-            key="live_detector_model",
-        )
-        emotion_model = model_columns[1].text_input(
-            text["emotion_model"],
-            value=DEFAULT_EMOTION_MODEL,
-            disabled=camera_active,
-            key="live_emotion_model",
-        )
-        identity_model = st.text_input(
-            text["identity_model"],
-            value="models/weights/face-reidentification-retail-0095.xml",
-            disabled=camera_active,
-            key="live_identity_model",
-        )
-        json_endpoint = st.text_input(
-            text["json_endpoint"],
-            value="",
-            help=text["json_endpoint_help"],
-            disabled=camera_active,
-            key="live_json_endpoint",
-        )
         try:
             from streamlit_webrtc import webrtc_streamer
         except ImportError:
@@ -614,31 +838,41 @@ def render_monitor(path_text: str, locale: str) -> None:
             )
             st.session_state.browser_camera_processor = processor
 
-        rtc_context = webrtc_streamer(
-            key=f"browser-camera-{browser_client_id}",
-            video_frame_callback=processor.receive,
-            on_video_ended=processor.close,
-            media_stream_constraints={
-                "video": {
-                    "width": {"ideal": CAMERA_INPUT.width},
-                    "height": {"ideal": CAMERA_INPUT.height},
-                    "frameRate": {"ideal": CAMERA_INPUT.fps, "max": CAMERA_INPUT.fps},
+        with st.container():
+            rtc_context = webrtc_streamer(
+                key=f"browser-camera-{browser_client_id}",
+                video_frame_callback=processor.receive,
+                on_video_ended=processor.close,
+                media_stream_constraints={
+                    "video": {
+                        "width": {"ideal": CAMERA_INPUT.width},
+                        "height": {"ideal": CAMERA_INPUT.height},
+                        "frameRate": {"ideal": CAMERA_INPUT.fps, "max": CAMERA_INPUT.fps},
+                    },
+                    "audio": False,
                 },
-                "audio": False,
-            },
-            rtc_configuration={
-                "iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]
-            },
-        )
+                rtc_configuration={
+                    "iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]
+                },
+            )
         camera_active = bool(rtc_context.state.playing)
         st.session_state.browser_camera_active = camera_active
-        st.caption(text["output_warning"])
         camera_status = processor.snapshot()
+        if live_records_panel is not None:
+            with live_records_panel:
+                _render_live_camera_records(
+                    camera_status["recent_records"],
+                    locale,
+                    active_track_ids=set(camera_status["active_track_ids"]),
+                )
         if not camera_status["identity_reidentification"]:
             st.warning(text["identity_warning"])
-        st.caption(text["identity_scope"])
         if camera_status["frame_count"]:
+            st.session_state.browser_camera_result_source = path_text
+            st.session_state.browser_camera_result_path = camera_status["output_path"]
             path_text = camera_status["output_path"]
+        elif st.session_state.get("browser_camera_result_source") == path_text:
+            path_text = st.session_state.browser_camera_result_path
         if camera_status["error"]:
             st.error(camera_status["error"])
         elif camera_active:
@@ -656,8 +890,6 @@ def render_monitor(path_text: str, locale: str) -> None:
                     resolution=resolution,
                 )
             )
-        else:
-            st.info(text["camera_idle"])
         if camera_status.get("delivery") is not None:
             st.caption(text["delivery_stats"].format(**camera_status["delivery"]))
             if camera_status["delivery"]["last_error"]:
@@ -666,7 +898,7 @@ def render_monitor(path_text: str, locale: str) -> None:
                         error=camera_status["delivery"]["last_error"]
                     )
                 )
-        _render_cue_calibration(processor, camera_active, locale)
+        processor.configure_calibration(None, "off")
 
     path = Path(path_text).expanduser()
     if not path.is_absolute():
@@ -705,205 +937,342 @@ def render_monitor(path_text: str, locale: str) -> None:
                 f'{text["source"]}: {escape(path.name)} · '
                 f'{text["updated"]} {last_write:%H:%M:%S}'
             )
-    else:
-        st.info(text["missing_file"].format(path=path))
+    elif not camera_active:
+        st.caption(text["results_waiting"])
 
-    if not records:
-        st.info(text["empty_file"])
-        return
-
-    latest_by_track: dict[int, dict[str, Any]] = {}
-    for record in records:
-        track_id = int(record["track_id"])
-        previous = latest_by_track.get(track_id)
-        if previous is None or _record_order(record) >= _record_order(previous):
-            latest_by_track[track_id] = record
-
-    latest_records = sorted(
-        latest_by_track.values(), key=lambda record: int(record["track_id"])
+    student_records = _dashboard_student_records(
+        records,
+        camera_active=camera_active,
+        active_track_ids=set(camera_status["active_track_ids"]),
+        live_records=camera_status["recent_records"],
     )
-    latest_time = max(float(record["timestamp_seconds"]) for record in records)
-    latest_frame = max(int(record["frame_index"]) for record in records)
-    state_counts: dict[str, int] = {}
-    for record in latest_records:
-        label = _educational_state_display(record, locale)
-        state_counts[label] = state_counts.get(label, 0) + 1
-
-    metrics = st.columns(4)
-    metrics[0].metric(text["tracks"], len(latest_records))
-    metrics[1].metric(text["observations"], len(records))
-    metrics[2].metric(text["video_time"], f'{latest_time:.1f} {text["seconds"]}')
-    metrics[3].metric(text["latest_frame"], latest_frame)
-
     if skipped_lines:
         st.warning(text["skipped"].format(count=skipped_lines))
-
-    st.markdown(
-        f'<div class="section-title">{text["state_distribution"]}</div>',
-        unsafe_allow_html=True,
-    )
-    max_count = max(state_counts.values(), default=0)
-    for state, count in state_counts.items():
-        if count == 0:
-            continue
-        ratio = count / max_count if max_count else 0.0
-        st.progress(ratio, text=f'{state} · {count}')
-
-    st.markdown(
-        f'<div class="section-title">{text["track_states"]}</div>',
-        unsafe_allow_html=True,
-    )
-    track_filter = st.segmented_control(
-        text["track_filter"],
-        options=[
-            text["track_filter_all"],
-            text["track_filter_candidate"],
-            text["track_filter_unknown"],
-        ],
-        default=text["track_filter_all"],
-        key=f"track_filter_{locale}",
-    )
-    filtered_records = [
-        record
-        for record in latest_records
-        if track_filter == text["track_filter_all"]
-        or (record.get("state") == "unknown")
-        == (track_filter == text["track_filter_unknown"])
-    ]
-    selected_track = None
-    if filtered_records:
-        track_rows = [
-            {
-                text["track_id"]: int(record["track_id"]),
-                text["state"]: _educational_state_display(record, locale),
-                text["visual_evidence"]: record.get("visual_evidence", text["unknown"]),
-                text["observation_count"]: int(record.get("observation_count", 0)),
-                text["timestamp"]: round(float(record["timestamp_seconds"]), 2),
-            }
-            for record in filtered_records
-        ]
-        table_state = st.dataframe(
-            track_rows,
-            hide_index=True,
-            width="stretch",
-            alt=text["track_states"],
-            on_select="rerun",
-            selection_mode="single-row-required",
-            selection_default={"selection": {"rows": [0]}},
-            key=f"track_table_{locale}_{track_filter}",
-        )
-        selected_row = table_state.selection.rows[0]
-        selected_track = int(filtered_records[selected_row]["track_id"])
-        _render_track_detail(records, selected_track, locale)
-    else:
-        st.info(text["no_tracks_for_filter"])
-
-    st.markdown(
-        f'<div class="section-title">{text["recent_observations"]}</div>',
-        unsafe_allow_html=True,
-    )
-    recent_records = sorted(records, key=_record_order, reverse=True)[:20]
-    st.dataframe(
-        [
-            {
-                text["timestamp"]: round(float(record["timestamp_seconds"]), 2),
-                text["frame"]: int(record["frame_index"]),
-                text["track_id"]: int(record["track_id"]),
-                text["state"]: _educational_state_display(record, locale),
-                text["observation_count"]: int(record.get("observation_count", 0)),
-            }
-            for record in recent_records
-        ],
-        hide_index=True,
-        width="stretch",
-        alt=text["recent_observations"],
+    _render_student_workspace(
+        student_records, locale, camera_active=camera_active, session_records=records,
+        session_faces={
+            int(record["track_id"]): record["face_jpeg"]
+            for record in camera_status["recent_records"]
+            if camera_active and record.get("face_jpeg")
+        },
     )
     st.caption(text["disclaimer"])
 
 
-def _render_track_detail(records: list[dict[str, Any]], selected_track: int, locale: str) -> None:
+def _render_student_workspace(
+    students: list[dict[str, Any]], locale: str, *, camera_active: bool,
+    session_records: list[dict[str, Any]],
+    session_faces: dict[int, bytes],
+) -> None:
     text = TEXT[locale]
-    selected_records = [record for record in records if int(record["track_id"]) == selected_track]
-    latest_record = max(selected_records, key=_record_order)
-    emotion, confidence = _emotion_display(latest_record, locale)
-    emotion_columns = st.columns(2)
-    emotion_columns[0].metric(text["top_emotion"], emotion)
-    emotion_columns[1].metric(text["confidence"], f"{confidence:.0%}")
+    view_names = {"overview": text["overview_title"], "student": text["student_detail_title"]}
+    st.session_state.setdefault("dashboard_workspace_view", "overview")
+    st.menu_button(
+        view_names[st.session_state.dashboard_workspace_view],
+        options=["overview", "student"],
+        format_func=lambda value, current=st.session_state.dashboard_workspace_view: (
+            f'{view_names[value]} :material/check:'
+            if value == current
+            else view_names[value]
+        ),
+        key="workspace_view_menu",
+        type="tertiary",
+        on_click=_update_workspace_view,
+    )
+    if st.session_state.dashboard_workspace_view == "student":
+        _render_student_detail(
+            students, locale, camera_active=camera_active,
+            session_records=session_records, session_faces=session_faces,
+        )
+        return
+    task_observations = {
+        (int(record["track_id"]), float(record.get("timestamp_seconds", 0.0))): record
+        for record in session_records
+    }
+    for student in students:
+        task_observations.setdefault(
+            (int(student["track_id"]), float(student.get("timestamp_seconds", 0.0))), student
+        )
+    task_students = {track_id for track_id, _ in task_observations}
+    overview_mode = (
+        f'{text["class_task"]} · {text["class_recording"]}'
+        if camera_active
+        else text["overview_history"] if task_observations else text["overview_waiting"]
+    )
+    st.caption(overview_mode)
 
-    st.markdown(
-        f'<div class="section-title">{text["facial_cues_title"]}</div>',
-        unsafe_allow_html=True,
+    metrics = st.columns(3, gap="small")
+    metrics[0].metric(text["class_students"], len(task_students))
+    metrics[1].metric(text["class_samples"], len(task_observations))
+    times = [timestamp for _, timestamp in task_observations]
+    metrics[2].metric(
+        text["task_span"], f"{min(times):.1f}s - {max(times):.1f}s" if times else "--"
     )
-    cue_columns = st.columns(2)
-    cue_columns[0].metric(
-        text["eye_closed_cue"],
-        _facial_cue_display(latest_record, "eye_closed_score", "eyes_closed", locale),
+
+    st.markdown(f'**{text["task_distribution"]}**')
+    if task_observations:
+        import altair as alt
+
+        counts: dict[str, int] = {}
+        buckets: dict[int, dict[str, int]] = {}
+        bucket_seconds = max(1, int((max(times) - min(times)) / 120) + 1)
+        for (_, timestamp), record in task_observations.items():
+            state_key = (
+                "unknown" if "cold_start" in record.get("evidence", [])
+                else str(record.get("state", "unknown"))
+            )
+            label = STATE_LABELS[locale].get(state_key, text["unknown"])
+            counts[label] = counts.get(label, 0) + 1
+            bucket = int(timestamp // bucket_seconds) * bucket_seconds
+            bucket_counts = buckets.setdefault(bucket, {})
+            bucket_counts[label] = bucket_counts.get(label, 0) + 1
+        distribution = [
+            {
+                text["state"]: label,
+                text["task_samples"]: count,
+                text["task_share"]: f"{count / len(task_observations):.0%}",
+            }
+            for label, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        ]
+        st.dataframe(
+            distribution,
+            hide_index=True,
+            width="stretch",
+            alt=text["task_distribution"],
+        )
+        timeline = [
+            {"seconds": bucket, "state": label, "share": bucket_counts.get(label, 0) / sum(bucket_counts.values())}
+            for bucket, bucket_counts in sorted(buckets.items())
+            for label in sorted(counts)
+        ]
+        st.markdown(f'**{text["class_trend"]}**')
+        chart = alt.Chart(alt.Data(values=timeline)).mark_line(point=True).encode(
+            x=alt.X("seconds:Q", title=text["task_time"], scale=alt.Scale(zero=False)),
+            y=alt.Y("share:Q", title=text["task_share"], axis=alt.Axis(format="%"), scale=alt.Scale(domain=[0, 1])),
+            color=alt.Color("state:N", title=text["state"]),
+            tooltip=[
+                alt.Tooltip("seconds:Q", title=text["task_time"]),
+                alt.Tooltip("state:N", title=text["state"]),
+                alt.Tooltip("share:Q", title=text["task_share"], format=".0%"),
+            ],
+        ).properties(height=240)
+        st.altair_chart(chart, width="stretch", alt=text["class_trend"])
+    else:
+        st.info(text["overview_empty"])
+
+
+def _set_student_selection(selection_key: str, track_id: int) -> None:
+    st.session_state[selection_key] = track_id
+
+
+def _toggle_student_picker(open_key: str) -> None:
+    st.session_state[open_key] = not st.session_state.get(open_key, False)
+
+
+def _render_student_detail(
+    students: list[dict[str, Any]], locale: str, *, camera_active: bool,
+    session_records: list[dict[str, Any]], session_faces: dict[int, bytes],
+) -> None:
+    text = TEXT[locale]
+    student_by_id = {
+        int(record["track_id"]): record
+        for record in _latest_dashboard_records(session_records)
+    }
+    student_by_id.update({int(record["track_id"]): record for record in students})
+    if not student_by_id:
+        st.info(text["student_select_empty"])
+        return
+
+    selection_key = f"student_detail_id_{locale}"
+    selected_id = st.session_state.get(selection_key)
+    if selected_id not in student_by_id:
+        selected_id = 1 if 1 in student_by_id else min(student_by_id)
+        st.session_state[selection_key] = selected_id
+
+    picker_open_key = f"student_detail_picker_open_{locale}"
+    st.session_state.setdefault(picker_open_key, False)
+    with st.container(key=f"student_detail_picker_anchor_{locale}"):
+        st.button(
+            f'{text["student_select"]}: {selected_id}',
+            key=f"student_detail_picker_button_{locale}",
+            icon=(":material/arrow_drop_up:" if st.session_state[picker_open_key]
+                  else ":material/arrow_drop_down:"),
+            on_click=_toggle_student_picker,
+            args=(picker_open_key,),
+            width=240,
+        )
+        if st.session_state[picker_open_key]:
+            with st.container(
+                height=320,
+                border=False,
+                key=f"student_detail_picker_menu_{locale}",
+            ):
+                for track_id in sorted(student_by_id):
+                    id_column, face_column = st.columns([1, 0.18], vertical_alignment="center")
+                    with id_column:
+                        label = str(track_id)
+                        if track_id == selected_id:
+                            label += " :material/check:"
+                        st.button(
+                            label,
+                            key=f"student_detail_option_{locale}_{track_id}",
+                            on_click=_set_student_selection,
+                            args=(selection_key, track_id),
+                            width="stretch",
+                        )
+                    with face_column:
+                        face_jpeg = session_faces.get(track_id) if camera_active else None
+                        if face_jpeg:
+                            st.image(
+                                face_jpeg,
+                                width=40,
+                                alt=f'{text["live_face_alt"]} {track_id}',
+                            )
+                        else:
+                            st.markdown(":material/account_circle:")
+
+    if selected_id is None:
+        return
+
+    student = student_by_id[int(selected_id)]
+    observations_by_time = {
+        float(record.get("timestamp_seconds", 0.0)): record
+        for record in session_records
+        if int(record["track_id"]) == int(selected_id)
+    }
+    latest_time = float(student.get("timestamp_seconds", 0.0))
+    observations_by_time.setdefault(latest_time, student)
+    observations = [observations_by_time[timestamp] for timestamp in sorted(observations_by_time)]
+    state_counts: dict[str, int] = {}
+    for record in observations:
+        state = (
+            "unknown" if "cold_start" in record.get("evidence", [])
+            else str(record.get("state", "unknown"))
+        )
+        state_counts[state] = state_counts.get(state, 0) + 1
+    ranked_states = sorted(state_counts, key=lambda state: (-state_counts[state], state))
+    predominant_state = ranked_states[0]
+    face_column, details_column = st.columns([1, 3], gap="medium")
+    with face_column:
+        face_jpeg = session_faces.get(int(selected_id)) if camera_active else None
+        if face_jpeg:
+            st.image(
+                face_jpeg,
+                width="stretch",
+                alt=f'{text["live_face_alt"]} {selected_id}',
+            )
+        else:
+            st.info(
+                text["student_face_missing"]
+                if camera_active
+                else text["student_face_history_missing"]
+            )
+    with details_column:
+        st.markdown(f'**{text["live_student_id"]}: {selected_id}**')
+        st.markdown(
+            f'**{text["task_summary"]}:** '
+            f'{STATE_LABELS[locale].get(predominant_state, text["unknown"])} '
+            f'({state_counts[predominant_state] / len(observations):.0%})'
+        )
+        summary_columns = st.columns(2)
+        summary_columns[0].metric(text["task_samples"], len(observations))
+        summary_columns[1].metric(
+            text["task_span"],
+            f'{min(observations_by_time):.1f}s - {max(observations_by_time):.1f}s',
+        )
+
+    st.markdown(f'**{text["task_distribution"]}**')
+    st.dataframe(
+        [
+            {
+                text["state"]: STATE_LABELS[locale].get(state, text["unknown"]),
+                text["task_samples"]: state_counts[state],
+                text["task_share"]: f"{state_counts[state] / len(observations):.0%}",
+            }
+            for state in ranked_states
+        ],
+        hide_index=True,
+        width="stretch",
+        alt=text["task_distribution"],
     )
-    cue_columns[1].metric(
-        text["frown_cue"],
-        _facial_cue_display(latest_record, "frown_score", "frown", locale),
-    )
-    st.caption(
-        f'{text["head_pose_angles"]}: '
-        f'{_head_pose_display(latest_record, locale)}'
-    )
-    st.markdown(
-        f'<div class="section-title">{text["assessment_title"]}</div>',
-        unsafe_allow_html=True,
-    )
-    st.write(
-        f'**{text["state"]}:** '
-        f'{_educational_state_display(latest_record, locale)}'
-    )
-    secondary_state = latest_record.get("secondary_state")
-    st.write(
-        f'**{text["secondary_state"]}:** '
-        f'{secondary_state if secondary_state else text["no_secondary_state"]}'
-    )
-    st.write(
-        f'**{text["visual_evidence"]}:** '
-        f'{latest_record.get("visual_evidence", text["unknown"])}'
-    )
-    st.write(
-        f'**{text["cognitive_load"]}:** '
-        f'{latest_record.get("cognitive_load", text["unavailable_load"])}'
-    )
-    st.write(
-        f'**{text["teacher_advice"]}:** '
-        f'{latest_record.get("teacher_advice", text["unknown"])}'
-    )
-    emotion_labels = sorted(
+    import altair as alt
+
+    timeline = [
         {
-            label
-            for record in selected_records
-            for label in record.get("probabilities", {})
+            "seconds": timestamp,
+            "state": STATE_LABELS[locale].get(
+                "unknown" if "cold_start" in record.get("evidence", [])
+                else str(record.get("state", "unknown")), text["unknown"]
+            ),
         }
-    )
-    st.markdown(
-        f'<div class="section-title">{text["emotion_trend"]}</div>',
-        unsafe_allow_html=True,
-    )
-    if emotion_labels:
-        chart_rows = {
-            label: [
-                float(record.get("probabilities", {}).get(label, 0.0))
-                for record in selected_records
-            ]
-            for label in emotion_labels
-        }
-        chart_rows = {
-            EMOTION_LABELS[locale].get(label, label): values
-            for label, values in chart_rows.items()
-        }
-        st.line_chart(chart_rows, height=260)
+        for timestamp, record in sorted(observations_by_time.items())
+    ]
+    st.markdown(f'**{text["task_trend"]}**')
+    chart = alt.Chart(alt.Data(values=timeline)).mark_line(
+        interpolate="step-after", point=True
+    ).encode(
+        x=alt.X("seconds:Q", title=text["task_time"], scale=alt.Scale(zero=False)),
+        y=alt.Y("state:N", title=text["state"]),
+        order=alt.Order("seconds:Q"),
+        tooltip=[
+            alt.Tooltip("seconds:Q", title=text["task_time"], format=".1f"),
+            alt.Tooltip("state:N", title=text["state"]),
+        ],
+    ).properties(height=240)
+    st.altair_chart(chart, width="stretch", alt=text["task_trend"])
 
 
-def _emotion_display(record: dict[str, Any], locale: str) -> tuple[str, float]:
-    probabilities = record.get("probabilities", {})
-    if not isinstance(probabilities, dict) or not probabilities:
-        return TEXT[locale]["unknown"], 0.0
-    label, confidence = max(probabilities.items(), key=lambda item: item[1])
-    return EMOTION_LABELS[locale].get(str(label), str(label)), float(confidence)
+def _student_state_display(record: dict[str, Any], locale: str) -> str:
+    if "cold_start" in record.get("evidence", []):
+        return TEXT[locale]["live_sampling"]
+    state = _educational_state_display(record, locale)
+    if (
+        "state_held" in record.get("evidence", [])
+        or record.get("state_duration_seconds", 0.0) >= LIVE_STATE_VERIFY_DISPLAY_SECONDS
+    ):
+        state = (
+            state.replace("（需核实）", "")
+            .replace("，需核实", "")
+            .replace(" (verify cause)", "")
+            .replace(" (verify)", "")
+        )
+    return state
+
+
+def _render_live_camera_records(
+    records: list[dict[str, Any]], locale: str, *, active_track_ids: set[int]
+) -> None:
+    text = TEXT[locale]
+    st.markdown(f'**{text["live_records_title"]}**')
+    latest_by_track: dict[int, dict[str, Any]] = {}
+    for record in records:
+        track_id = int(record["track_id"])
+        if track_id not in active_track_ids:
+            continue
+        previous = latest_by_track.get(track_id)
+        if previous is None or float(record.get("timestamp_seconds", 0.0)) > float(
+            previous.get("timestamp_seconds", 0.0)
+        ):
+            latest_by_track[track_id] = record
+
+    if not latest_by_track:
+        st.info(text["live_records_empty"])
+        return
+
+    for record in latest_by_track.values():
+        track_id = int(record["track_id"])
+        with st.container(border=True):
+            face_column, details_column = st.columns([0.85, 1.5], gap="small")
+            face_column.image(
+                record["face_jpeg"],
+                width="stretch",
+                alt=f'{text["live_face_alt"]} {track_id}',
+            )
+            details_column.caption(record["recorded_at"])
+            details_column.markdown(f'**{text["live_student_id"]}: {track_id}**')
+            details_column.markdown(
+                f'**{text["live_state"]}:** {_student_state_display(record, locale)}'
+            )
 
 
 def _facial_cue_display(
@@ -946,6 +1315,12 @@ def _educational_state_display(record: dict[str, Any], locale: str) -> str:
     else:
         state = str(record.get("state", "unknown"))
         display = STATE_LABELS[locale].get(state, TEXT[locale]["unknown"])
+    if locale == "zh":
+        display = (
+            display.replace("候选", "")
+            .replace("（中性表情线索）", "")
+            .replace("（表情线索）", "")
+        )
     if "state_held" in record.get("evidence", []):
         return f"{display}（保持中）" if locale == "zh" else f"{display} (held)"
     return display
@@ -953,6 +1328,63 @@ def _educational_state_display(record: dict[str, Any], locale: str) -> str:
 
 def _record_order(record: dict[str, Any]) -> tuple[float, int]:
     return float(record.get("timestamp_seconds", 0.0)), int(record.get("frame_index", 0))
+
+
+def _latest_dashboard_records(
+    records: list[dict[str, Any]], *, active_track_ids: set[int] | None = None
+) -> list[dict[str, Any]]:
+    latest_by_track: dict[int, dict[str, Any]] = {}
+    for record in records:
+        track_id = int(record["track_id"])
+        if active_track_ids is not None and track_id not in active_track_ids:
+            continue
+        previous = latest_by_track.get(track_id)
+        if previous is None or _record_order(record) >= _record_order(previous):
+            latest_by_track[track_id] = record
+    return sorted(latest_by_track.values(), key=lambda record: int(record["track_id"]))
+
+
+def _dashboard_student_records(
+    records: list[dict[str, Any]],
+    *,
+    camera_active: bool,
+    active_track_ids: set[int],
+    live_records: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if not camera_active:
+        return _latest_dashboard_records(records)
+
+    latest = {
+        int(record["track_id"]): record
+        for record in _latest_dashboard_records(records, active_track_ids=active_track_ids)
+    }
+    live = {int(record["track_id"]): record for record in live_records}
+    students = []
+    for track_id in sorted(active_track_ids):
+        record = dict(
+            latest.get(
+                track_id,
+                {
+                    "track_id": track_id,
+                    "state": "unknown",
+                    "evidence": ["cold_start"],
+                    "timestamp_seconds": 0.0,
+                    "frame_index": 0,
+                },
+            )
+        )
+        if track_id in live:
+            live_record = live[track_id]
+            if float(live_record.get("timestamp_seconds", 0.0)) >= float(
+                record.get("timestamp_seconds", 0.0)
+            ):
+                record.update(live_record)
+            else:
+                for field in ("face_jpeg", "face_quality"):
+                    if field in live_record:
+                        record[field] = live_record[field]
+        students.append(record)
+    return students
 
 
 def _read_records(path: Path) -> tuple[list[dict[str, Any]], int]:
@@ -978,110 +1410,13 @@ def _read_records(path: Path) -> tuple[list[dict[str, Any]], int]:
     return records, skipped_lines
 
 
-def _render_cue_calibration(processor, camera_active: bool, locale: str) -> None:
-    from classroom_emotion.calibration import recommend_cue_calibration, save_cue_calibration
-
-    text = TEXT[locale]
-    snapshot = processor.calibration_snapshot()
-    track_ids = snapshot["track_ids"]
-    with st.container(border=True):
-        st.subheader(text["calibration_title"])
-        st.caption(text["calibration_instructions"])
-        if not track_ids:
-            processor.configure_calibration(None, "off")
-            st.info(text["calibration_waiting_track"])
-            return
-
-        controls = st.columns([1, 1.2])
-        track_id = controls[0].selectbox(
-            text["calibration_track"],
-            options=track_ids,
-            key=f"calibration_track_{processor.client_id}",
-            disabled=not camera_active,
-        )
-        phases = ("off", "baseline", "frown", "eyes_closed", "head_down")
-        phase = controls[1].selectbox(
-            text["calibration_phase"],
-            options=phases,
-            format_func=lambda value: text[f"calibration_phase_{value}"],
-            key=f"calibration_phase_{processor.client_id}",
-            disabled=not camera_active,
-        )
-        processor.configure_calibration(int(track_id), phase)
-        snapshot = processor.calibration_snapshot()
-        samples = [
-            sample for sample in snapshot["samples"] if sample["track_id"] == int(track_id)
-        ]
-        st.caption(text["calibration_counts"].format(count=len(samples)))
-        recommendations = recommend_cue_calibration(samples)
-
-        cue_labels = {
-            "frown_score": text["calibration_phase_frown"],
-            "eye_closed_score": text["calibration_phase_eyes_closed"],
-            "head_down_score": text["calibration_phase_head_down"],
-        }
-        table_rows = []
-        for cue, result in recommendations.items():
-            table_rows.append(
-                {
-                    text["calibration_phase"]: cue_labels[cue],
-                    text["calibration_samples"]: (
-                        f"{result.baseline_samples}/{result.target_samples}"
-                    ),
-                    text["calibration_baseline"]: (
-                        f"{result.baseline_p95:.3f}" if result.baseline_p95 is not None else "-"
-                    ),
-                    text["calibration_target"]: (
-                        f"{result.target_p10:.3f}" if result.target_p10 is not None else "-"
-                    ),
-                    text["calibration_threshold"]: (
-                        f"{result.threshold:.3f}" if result.threshold is not None else "-"
-                    ),
-                    text["calibration_duration"]: (
-                        f"{result.persistence_seconds:.2f}"
-                        if result.persistence_seconds is not None
-                        else "-"
-                    ),
-                }
-            )
-        st.dataframe(
-            table_rows,
-            hide_index=True,
-            width="stretch",
-            alt=text["calibration_title"],
-        )
-        for cue, result in recommendations.items():
-            if result.warning:
-                st.caption(
-                    f'{cue_labels[cue]}: '
-                    + text["calibration_warning"].format(warning=result.warning)
-                )
-
-        has_recommendation = any(
-            result.threshold is not None and result.persistence_seconds is not None
-            for result in recommendations.values()
-        )
-        if st.button(
-            text["calibration_save"],
-            key=f"calibration_save_{processor.client_id}",
-            disabled=not has_recommendation,
-        ):
-            applied = save_cue_calibration(
-                "configs/cue_calibration.yaml", recommendations
-            )
-            if applied:
-                st.success(
-                    text["calibration_saved"].format(
-                        cues=text["calibration_saved_cues"]
-                    )
-                )
-            else:
-                st.warning(text["calibration_no_results"])
-
-
-render_monitor(jsonl_path, language_code)
-
-with st.container(border=True):
-    st.subheader(text["mapping_title"])
-    st.markdown("\n".join(f"- {item}" for item in text["mapping_rows"]))
-    st.caption(text["mapping_temporal"])
+render_monitor(
+    jsonl_path,
+    language_code,
+    detector_type,
+    device,
+    detector_model,
+    emotion_model,
+    identity_model,
+    json_endpoint,
+)

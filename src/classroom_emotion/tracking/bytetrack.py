@@ -184,6 +184,8 @@ class ByteTrackAdapter:
             for stable_id, (previous_box, last_seen) in self._stable_tracks.items():
                 if stable_id in claimed_stable_ids or stable_id in appearance_preferred_ids:
                     continue
+                if np.any(tracked_features[index]) and self._identity_gallery.get(stable_id):
+                    continue
                 frames_missing = self._frame_index - last_seen
                 if frames_missing < self._minimum_reidentification_gap_frames:
                     continue

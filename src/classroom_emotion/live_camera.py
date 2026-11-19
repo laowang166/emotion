@@ -11,6 +11,7 @@ from argparse import Namespace
 from collections.abc import Mapping
 from contextlib import ExitStack
 from dataclasses import replace
+from datetime import datetime
 from functools import lru_cache
 from math import ceil
 from pathlib import Path
@@ -19,6 +20,7 @@ from typing import Any
 from classroom_emotion.domain import FaceCues
 
 CAMERA_WINDOW_SECONDS = 3.0
+LIVE_FACE_PREVIEW_LIMIT = 64
 
 EMOTION_LABELS = {
     "zh": {
@@ -404,6 +406,8 @@ class BrowserCameraProcessor:
         self._overlays: dict[
             int, tuple[tuple[float, float, float, float], str, float, float | None]
         ] = {}
+        self._current_frame = None
+        self._recent_records: list[dict[str, Any]] = []
         self._calibration_track_id: int | None = None
         self._calibration_phase = "off"
         self._calibration_samples: list[dict[str, Any]] = []
@@ -428,8 +432,13 @@ class BrowserCameraProcessor:
                 "capture_height": self._capture_height,
                 "output_path": str(self.output_path),
                 "delivery": self._publisher.snapshot() if self._publisher else None,
-                "identity_reidentification": self._identity_reidentification
-                or (identity_path.is_file() and identity_path.with_suffix(".bin").is_file()),
+                "recent_records": [dict(record) for record in self._recent_records],
+                "active_track_ids": tuple(self._overlays),
+                "identity_reidentification": (
+                    self._identity_reidentification
+                    if self._pipeline is not None
+                    else identity_path.is_file() and identity_path.with_suffix(".bin").is_file()
+                ),
             }
 
     def configure_calibration(self, track_id: int | None, phase: str) -> None:
@@ -468,14 +477,18 @@ class BrowserCameraProcessor:
                     timestamp_seconds=now - self._started_at,
                     image=image,
                 )
-                self._pipeline.analyze(
-                    [video_frame],
-                    on_record=self._write_record,
-                    on_identity_remap=self._writer.remap_track_id,
-                    on_tracks=lambda frame, tracks: _update_track_overlays(
-                        frame, tracks, self._overlays, self.language
-                    ),
-                )
+                self._current_frame = image
+                try:
+                    self._pipeline.analyze(
+                        [video_frame],
+                        on_record=self._write_record,
+                        on_identity_remap=self._remap_track_id,
+                        on_tracks=lambda frame, tracks: _update_track_overlays(
+                            frame, tracks, self._overlays, self.language
+                        ),
+                    )
+                finally:
+                    self._current_frame = None
                 self._frame_index += 1
                 self._frame_count += 1
                 return av.VideoFrame.from_ndarray(self._draw_tracks(image), format="bgr24")
@@ -497,6 +510,8 @@ class BrowserCameraProcessor:
             if self._publisher is not None:
                 self._publisher.__exit__(None, None, None)
                 self._publisher = None
+            self._current_frame = None
+            self._recent_records.clear()
             self._closed = True
 
     def _ensure_started(self) -> None:
@@ -551,6 +566,7 @@ class BrowserCameraProcessor:
         self._writer.write(record)
         if self._publisher is not None:
             self._publisher.write(record)
+        self._remember_live_record(record)
         self._calibration_track_ids.add(record.track_id)
         if (
             self._calibration_phase != "off"
@@ -572,6 +588,112 @@ class BrowserCameraProcessor:
             if len(self._calibration_samples) > 6000:
                 del self._calibration_samples[: len(self._calibration_samples) - 6000]
         self._update_record_overlay(record)
+
+    def _remember_live_record(self, record) -> None:
+        if self._current_frame is None:
+            return
+
+        import cv2
+
+        track_id = int(record.track_id)
+        previous = next(
+            (item for item in self._recent_records if item["track_id"] == track_id),
+            None,
+        )
+        frame_height, frame_width = self._current_frame.shape[:2]
+        x1, y1, x2, y2 = (int(round(value)) for value in record.box)
+        x1, x2 = max(0, x1), min(frame_width, x2)
+        y1, y2 = max(0, y1), min(frame_height, y2)
+        face_jpeg = previous["face_jpeg"] if previous else None
+        face_quality = previous["face_quality"] if previous else -1.0
+        if x2 > x1 and y2 > y1:
+            face = self._current_frame[y1:y2, x1:x2]
+            height, width = face.shape[:2]
+            scale = min(1.0, 160 / max(height, width))
+            if scale < 1.0:
+                face = cv2.resize(
+                    face,
+                    (max(1, round(width * scale)), max(1, round(height * scale))),
+                    interpolation=cv2.INTER_AREA,
+                )
+            gray = cv2.cvtColor(face, cv2.COLOR_BGR2GRAY)
+            quality = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            if quality > face_quality:
+                encoded, buffer = cv2.imencode(
+                    ".jpg", face, [cv2.IMWRITE_JPEG_QUALITY, 78]
+                )
+                if encoded:
+                    face_jpeg = buffer.tobytes()
+                    face_quality = quality
+        if face_jpeg is None:
+            return
+
+        estimate = record.estimate
+        timestamp = float(record.timestamp_seconds)
+        state = estimate.state.value
+        primary_state = getattr(estimate, "primary_state", "")
+        evidence = list(getattr(estimate, "evidence", ()))
+        same_state = (
+            previous is not None
+            and previous["state"] == state
+            and previous["primary_state"] == primary_state
+            and "cold_start" not in evidence
+            and "cold_start" not in previous.get("evidence", ())
+            and timestamp >= previous["timestamp_seconds"]
+        )
+        state_started_at = previous.get("state_started_at", timestamp) if same_state else timestamp
+        latest = {
+            "track_id": track_id,
+            "timestamp_seconds": timestamp,
+            "recorded_at": datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S"),
+            "state": state,
+            "primary_state": primary_state,
+            "state_started_at": state_started_at,
+            "state_duration_seconds": timestamp - state_started_at,
+            "visual_evidence": getattr(estimate, "visual_evidence", ""),
+            "teacher_advice": getattr(estimate, "teacher_advice", ""),
+            "evidence": evidence,
+            "probabilities": dict(getattr(estimate, "probabilities", {})),
+            "face_jpeg": face_jpeg,
+            "face_quality": face_quality,
+        }
+        if previous is not None:
+            previous.update(latest)
+        else:
+            self._recent_records.insert(0, latest)
+            if len(self._recent_records) > LIVE_FACE_PREVIEW_LIMIT:
+                remove_index = next(
+                    (
+                        index
+                        for index in range(len(self._recent_records) - 1, -1, -1)
+                        if self._recent_records[index]["track_id"] not in self._overlays
+                    ),
+                    len(self._recent_records) - 1,
+                )
+                del self._recent_records[remove_index]
+
+    def _remap_track_id(self, previous_id: int, canonical_id: int) -> None:
+        self._writer.remap_track_id(previous_id, canonical_id)
+        if previous_id != canonical_id:
+            self._overlays.pop(previous_id, None)
+        previous = next(
+            (item for item in self._recent_records if item["track_id"] == previous_id), None
+        )
+        canonical = next(
+            (item for item in self._recent_records if item["track_id"] == canonical_id), None
+        )
+        if previous is not None and canonical is not None and previous is not canonical:
+            if previous["face_quality"] > canonical["face_quality"]:
+                canonical["face_jpeg"] = previous["face_jpeg"]
+                canonical["face_quality"] = previous["face_quality"]
+            if previous["timestamp_seconds"] > canonical["timestamp_seconds"]:
+                face_jpeg, face_quality = canonical["face_jpeg"], canonical["face_quality"]
+                canonical.update(previous)
+                canonical["track_id"] = canonical_id
+                canonical["face_jpeg"], canonical["face_quality"] = face_jpeg, face_quality
+            self._recent_records.remove(previous)
+        elif previous is not None:
+            previous["track_id"] = canonical_id
 
     def _update_record_overlay(self, record) -> None:
         probabilities = record.estimate.probabilities
@@ -663,6 +785,8 @@ class BrowserCameraProcessor:
         self._started_at = None
         self.output_path = self._base_output_path
         self._overlays.clear()
+        self._current_frame = None
+        self._recent_records.clear()
 
 
 def get_live_camera_session() -> LiveCameraSession | None:
@@ -782,13 +906,13 @@ def _format_overlay_label(
         pitch = cues.head_pitch_degrees
         pitch_text = f" Pitch {pitch:+.1f}°" if pitch is not None else ""
         if language == "zh":
-            return f"#{track_id}  疑似低头看手机/屏幕候选{pitch_text}"
+            return f"#{track_id}  疑似低头看手机/屏幕{pitch_text}"
         return f"#{track_id}  Possible phone-use cue{pitch_text}"
     if state == "head_down_cue":
         pitch = cues.head_pitch_degrees
         pitch_text = f" Pitch {pitch:+.1f}°" if pitch is not None else ""
         if language == "zh":
-            return f"#{track_id}  持续低头姿态候选{pitch_text}"
+            return f"#{track_id}  持续低头姿态线索{pitch_text}"
         return f"#{track_id}  Sustained head-down posture{pitch_text}"
     if language == "zh":
         pair = {

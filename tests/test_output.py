@@ -71,12 +71,18 @@ class JsonlRecordWriterTests(unittest.TestCase):
                 estimate=estimate,
             )
 
-            with JsonlRecordWriter(output_path, flush_each_write=True) as writer:
+            with JsonlRecordWriter(
+                output_path,
+                flush_each_write=True,
+                metadata={"run_id": "run-1", "source_id": "video-1"},
+            ) as writer:
                 writer.write(record)
                 emitted = json.loads(output_path.read_text(encoding="utf-8"))
 
             self.assertEqual(emitted["track_id"], 2)
             self.assertEqual(emitted["frame_index"], 30)
+            self.assertEqual(emitted["run_id"], "run-1")
+            self.assertEqual(emitted["source_id"], "video-1")
             self.assertEqual(emitted["primary_state"], "证据不足")
             self.assertEqual(emitted["cognitive_load"], "无法判断")
 

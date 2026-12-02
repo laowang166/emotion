@@ -1,3 +1,6 @@
+[server]
+maxUploadSize = 500
+
 [theme]
 paddingTop = "0rem"
 paddingBottom = "0rem"

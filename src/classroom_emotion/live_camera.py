@@ -150,7 +150,7 @@ class LiveCameraSession:
     def _run(self) -> None:
         source = None
         try:
-            from classroom_emotion.cli import _build_backends
+            from classroom_emotion.cli import build_analysis_backends
             from classroom_emotion.config import load_config
             from classroom_emotion.detection.facial_cues import build_face_cue_extractor
             from classroom_emotion.output import HttpRecordPublisher, JsonlRecordWriter
@@ -164,7 +164,7 @@ class LiveCameraSession:
             config = replace(
                 config, detection=replace(config.detection, model=self.detector_type)
             )
-            backends = _build_backends(
+            backends = build_analysis_backends(
                 Namespace(
                     synthetic=False,
                     detector_model=self.detector_model,
@@ -518,7 +518,7 @@ class BrowserCameraProcessor:
         if self._pipeline is not None:
             return
 
-        from classroom_emotion.cli import _build_backends
+        from classroom_emotion.cli import build_analysis_backends
         from classroom_emotion.config import load_config
         from classroom_emotion.detection.facial_cues import build_face_cue_extractor
         from classroom_emotion.output import HttpRecordPublisher, JsonlRecordWriter
@@ -530,7 +530,7 @@ class BrowserCameraProcessor:
             detection=replace(config.detection, model=self.detector_type),
             tracking=replace(config.tracking, identity_retention_seconds=None),
         )
-        detector, classifier, identity_extractor = _build_backends(
+        detector, classifier, identity_extractor = build_analysis_backends(
             Namespace(
                 synthetic=False,
                 detector_model=self.detector_model,

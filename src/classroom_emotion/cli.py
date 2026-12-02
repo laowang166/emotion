@@ -190,7 +190,7 @@ def _run_analyze(args: argparse.Namespace) -> int:
 
     endpoint = getattr(args, "json_endpoint", None)
     publisher = HttpRecordPublisher(endpoint) if endpoint else None
-    backends = _build_backends(args, config)
+    backends = build_analysis_backends(args, config)
     detector, classifier, identity_extractor = backends
     facial_cue_extractor = (
         build_face_cue_extractor(config.face_cues.enabled, config.face_cues.model)
@@ -306,7 +306,7 @@ def _run_analyze(args: argparse.Namespace) -> int:
     return 0
 
 
-def _build_backends(args: argparse.Namespace, config: AppConfig):
+def build_analysis_backends(args: argparse.Namespace, config: AppConfig):
     if args.synthetic:
         from classroom_emotion.detection.detector import SyntheticFaceDetector
         from classroom_emotion.inference.emotion import SyntheticEmotionClassifier

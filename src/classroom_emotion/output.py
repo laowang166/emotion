@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import queue
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -51,11 +52,13 @@ class JsonlRecordWriter:
         *,
         include_box: bool = True,
         flush_each_write: bool = False,
+        metadata: Mapping[str, Any] | None = None,
     ) -> None:
         self._path = Path(path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._include_box = include_box
         self._flush_each_write = flush_each_write
+        self._metadata = dict(metadata or {})
         self._track_id_aliases: dict[int, int] = {}
         self._handle = self._path.open("w", encoding="utf-8")
 
@@ -63,6 +66,7 @@ class JsonlRecordWriter:
         payload = estimate_to_record(record.estimate)
         payload["track_id"] = self._canonical_track_id(payload["track_id"])
         payload["frame_index"] = record.frame_index
+        payload.update(self._metadata)
         if self._include_box:
             payload["box"] = [round(value, 2) for value in record.box]
         self._handle.write(json.dumps(payload, ensure_ascii=True, sort_keys=True) + "\n")

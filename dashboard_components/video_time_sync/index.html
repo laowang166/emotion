@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    html, body { margin: 0; padding: 0; height: 1px; overflow: hidden; }
+  </style>
+</head>
+<body>
+<script>
+  function postToStreamlit(type, payload = {}) {
+    window.parent.postMessage({
+      isStreamlitMessage: true,
+      type,
+      ...payload,
+    }, "*");
+  }
+
+  function findVideo() {
+    const frame = window.frameElement;
+    if (!frame) return null;
+    const parentDocument = frame.ownerDocument;
+    const videos = Array.from(parentDocument.querySelectorAll("video"));
+    if (!videos.length) return null;
+    const preceding = videos.filter(
+      (video) => video.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING
+    );
+    return preceding.length ? preceding[preceding.length - 1] : videos[videos.length - 1];
+  }
+
+  let boundVideo = null;
+  let lastSentTime = Number.NaN;
+  let lastSentAt = 0;
+
+  function sendTime(force = false) {
+    if (!boundVideo) return;
+    const currentTime = Number(boundVideo.currentTime);
+    if (!Number.isFinite(currentTime)) return;
+    const now = Date.now();
+    if (!force && now - lastSentAt < 200 && Math.abs(currentTime - lastSentTime) < 0.2) return;
+    lastSentTime = currentTime;
+    lastSentAt = now;
+    postToStreamlit("streamlit:setComponentValue", { value: currentTime });
+  }
+
+  function onTimeUpdate() { sendTime(false); }
+  function onPaused() { sendTime(true); }
+  function onSeeked() { sendTime(true); }
+
+  function bindVideo() {
+    const video = findVideo();
+    if (video === boundVideo) return;
+    if (boundVideo) {
+      boundVideo.removeEventListener("timeupdate", onTimeUpdate);
+      boundVideo.removeEventListener("pause", onPaused);
+      boundVideo.removeEventListener("seeked", onSeeked);
+    }
+    boundVideo = video;
+    if (boundVideo) {
+      boundVideo.addEventListener("timeupdate", onTimeUpdate);
+      boundVideo.addEventListener("pause", onPaused);
+      boundVideo.addEventListener("seeked", onSeeked);
+      sendTime(true);
+    }
+  }
+
+  window.addEventListener("message", (event) => {
+    if (!event.data || event.data.type !== "streamlit:render") return;
+    const args = event.data.args || {};
+    bindVideo();
+    if (boundVideo && Number.isFinite(args.seek_seconds)) {
+      const seekSeconds = Math.max(0, Number(args.seek_seconds));
+      if (Math.abs(boundVideo.currentTime - seekSeconds) >= 0.05) {
+        boundVideo.currentTime = seekSeconds;
+      }
+    }
+    postToStreamlit("streamlit:setFrameHeight", { height: 1 });
+  });
+  window.addEventListener("beforeunload", () => {
+    if (!boundVideo) return;
+    boundVideo.removeEventListener("timeupdate", onTimeUpdate);
+    boundVideo.removeEventListener("pause", onPaused);
+    boundVideo.removeEventListener("seeked", onSeeked);
+  });
+
+  postToStreamlit("streamlit:componentReady", { apiVersion: 1 });
+</script>
+</body>
+</html>

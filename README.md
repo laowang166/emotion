@@ -119,8 +119,15 @@ uses that visitor's own browser camera and has an isolated tracker and JSONL out
 are sent to the host for inference; each active visitor creates a separate inference pipeline and
 uses additional host CPU/GPU resources.
 
-Use the top menu to configure the JSONL data source and refresh interval. The language selector
-is on the right of the header.
+Use the top menu to configure the JSONL data source and refresh interval. The same menu can
+import validated JSONL, map CSV columns, or archive PDF/Word/text material in a session-local
+store. The language selector is on the right of the header.
+
+The dashboard also accepts an uploaded classroom video for background analysis. One analysis
+runs per browser session; its JSONL gains `run_id`, `source_id`, and `source_name` fields. After
+completion, the player automatically selects the latest record at or before `currentTime`; the
+time control can also seek the player, and the result can become the active data source. Pausing
+or seeking does not change analysis.
 
 The classroom overview summarizes student IDs currently in view. Select an ID under student
 details to see its latest state, cues, and in-memory face preview. IDs are session-local and are

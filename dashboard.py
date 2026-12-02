@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import json
+import hashlib
+import io
 import uuid
 from datetime import datetime
 from html import escape
@@ -10,8 +11,25 @@ from pathlib import Path
 from typing import Any
 
 import streamlit as st
+from streamlit.components.v1 import declare_component
 
 from classroom_emotion.config import load_config
+from classroom_emotion.import_data import (
+    CsvFieldMapping,
+    ImportValidationError,
+    SessionUploadStore,
+    parse_records,
+    preview_csv_headers,
+    write_records_jsonl,
+)
+from classroom_emotion.timeline import clamp_playback_time, records_at_time
+from classroom_emotion.video_analysis import analyze_uploaded_video
+from classroom_emotion.video_tasks import VideoAnalysisTask, VideoTaskManager
+
+_video_time_sync = declare_component(
+    "video_time_sync",
+    path=str(Path(__file__).parent / "dashboard_components" / "video_time_sync"),
+)
 
 CAMERA_INPUT = load_config("configs/default.yaml").input
 LIVE_STATE_VERIFY_DISPLAY_SECONDS = 3.0
@@ -30,6 +48,32 @@ TEXT = {
         "language": "语言 / Language",
         "path": "JSONL 结果文件",
         "path_help": "填写 analyze 命令中 --output 指定的路径。相对路径以项目根目录为准。",
+        "import_title": "导入数据或课堂资料",
+        "import_upload": "选择文件",
+        "import_help": "JSONL 可直接使用；CSV 需映射字段；文档仅归档保存，不参与统计。",
+        "import_mapping": "CSV 字段映射",
+        "import_track": "学生 ID 列",
+        "import_time": "视频时间列（秒）",
+        "import_state": "状态列",
+        "import_frame": "帧号列",
+        "import_no_frame": "不提供（自动编号）",
+        "import_use": "导入并使用这些数据",
+        "import_ready": "已验证 {records} 条记录，跳过 {skipped} 条。",
+        "import_archived": "资料已归档：{name}",
+        "import_invalid": "导入失败：{error}",
+        "import_active": "摄像头分析运行时不能导入文件。",
+        "video_import_title": "视频分析与回放",
+        "video_import_upload": "选择课堂视频",
+        "video_import_help": "视频在后台完整分析；暂停或拖动播放不会改变分析结果。",
+        "video_preview": "视频预览",
+        "video_start": "开始分析视频",
+        "video_running": "正在分析：第 {frame}/{total} 帧，媒体时间 {time:.1f} 秒",
+        "video_failed": "视频分析失败：{error}",
+        "video_cancel": "取消分析",
+        "video_cancelled": "视频分析已取消。",
+        "video_completed": "视频分析完成，共 {frames} 帧、{observations} 条记录。",
+        "video_time": "查看视频时刻（秒）",
+        "video_use_results": "使用此视频结果",
         "refresh": "自动刷新",
         "refresh_option": "每 {seconds} 秒",
         "privacy": "画面发送至服务器分析，不保存原始画面；人脸预览停止后清除。",
@@ -202,6 +246,38 @@ TEXT = {
             "Use the path passed to --output in analyze. "
             "Relative paths use the project root."
         ),
+        "import_title": "Import data or classroom material",
+        "import_upload": "Choose a file",
+        "import_help": (
+            "JSONL can be used directly; CSV requires field mapping; documents are archived "
+            "without entering statistics."
+        ),
+        "import_mapping": "CSV field mapping",
+        "import_track": "Student ID column",
+        "import_time": "Video time column (seconds)",
+        "import_state": "State column",
+        "import_frame": "Frame column",
+        "import_no_frame": "Not provided (number rows automatically)",
+        "import_use": "Import and use this data",
+        "import_ready": "Validated {records} records; skipped {skipped}.",
+        "import_archived": "Material archived: {name}",
+        "import_invalid": "Import failed: {error}",
+        "import_active": "File import is disabled while camera analysis is running.",
+        "video_import_title": "Video analysis and playback",
+        "video_import_upload": "Choose a classroom video",
+        "video_import_help": (
+            "The video is analyzed fully in the background; pausing or seeking does not alter "
+            "the completed analysis."
+        ),
+        "video_preview": "Video preview",
+        "video_start": "Analyze video",
+        "video_running": "Analyzing frame {frame}/{total} at {time:.1f}s",
+        "video_failed": "Video analysis failed: {error}",
+        "video_cancel": "Cancel analysis",
+        "video_cancelled": "Video analysis cancelled.",
+        "video_completed": "Video analysis completed: {frames} frames, {observations} records.",
+        "video_time": "View video time (seconds)",
+        "video_use_results": "Use this video result",
         "refresh": "Auto refresh",
         "refresh_option": "Every {seconds}s",
         "privacy": (
@@ -519,6 +595,12 @@ st.markdown(
         justify-content: space-between;
         color: #000000;
     }
+    .st-key-student_detail_picker_button_zh [data-testid="stIconMaterial"],
+    .st-key-student_detail_picker_button_en [data-testid="stIconMaterial"] {
+        font-size: 16px;
+        transform: scale(1.375);
+        transform-origin: center;
+    }
     .st-key-student_detail_picker_menu_zh,
     .st-key-student_detail_picker_menu_en {
         width: 100% !important;
@@ -618,6 +700,283 @@ def _update_workspace_view() -> None:
     st.session_state.dashboard_workspace_view = st.session_state.workspace_view_menu
 
 
+def _preferred_csv_column(headers: tuple[str, ...], candidates: tuple[str, ...]) -> int:
+    lowered = [header.lower() for header in headers]
+    for candidate in candidates:
+        if candidate in lowered:
+            return lowered.index(candidate)
+    return 0
+
+
+def _render_video_task_status(text: dict[str, Any], locale: str) -> None:
+    manager = st.session_state.get("dashboard_video_task_manager")
+    task = manager.latest() if manager is not None else None
+    if task is None:
+        return
+
+    snapshot = task.snapshot()
+    status = snapshot["status"]
+    if status in {"queued", "running"}:
+        st.progress(float(snapshot["progress"]))
+        st.caption(
+            text["video_running"].format(
+                frame=int(snapshot["frames_processed"]),
+                total=int(snapshot["total_frames"]),
+                time=float(snapshot["timestamp_seconds"]),
+            )
+        )
+        st.button(text["video_cancel"], key="dashboard_video_cancel", on_click=task.cancel)
+        return
+    if status == "cancelled":
+        st.warning(text["video_cancelled"])
+        return
+    if status == "failed":
+        st.error(text["video_failed"].format(error=snapshot.get("error") or "unknown"))
+        return
+
+    summary = snapshot.get("summary") or {}
+    st.success(
+        text["video_completed"].format(
+            frames=int(summary.get("frames_processed", snapshot["frames_processed"])),
+            observations=int(summary.get("observations", 0)),
+        )
+    )
+    result_path = Path(str(snapshot["result_path"]))
+    if not result_path.is_file():
+        return
+    records, skipped = _read_records(result_path)
+    duration = max(
+        float(summary.get("duration_seconds", 0.0)),
+        max((float(record["timestamp_seconds"]) for record in records), default=0.0),
+    )
+    max_time = max(duration, 0.1)
+    try:
+        playback_time = float(
+            st.session_state.get("dashboard_video_playback_time", 0.0)
+        )
+    except (TypeError, ValueError):
+        playback_time = 0.0
+    st.session_state.dashboard_video_playback_time = clamp_playback_time(
+        playback_time, max_time
+    )
+    selected_time = st.slider(
+        text["video_time"],
+        min_value=0.0,
+        max_value=max_time,
+        step=0.1,
+        key="dashboard_video_playback_time",
+    )
+    current_records = records_at_time(records, selected_time)
+    if current_records:
+        st.dataframe(
+            [
+                {
+                    text["track_id"]: record["track_id"],
+                    text["state"]: _student_state_display(record, locale),
+                    text["timestamp"]: round(float(record["timestamp_seconds"]), 3),
+                    text["frame"]: int(record["frame_index"]),
+                }
+                for record in current_records
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+    st.caption(text["import_ready"].format(records=len(records), skipped=skipped))
+    if st.button(text["video_use_results"], key="dashboard_video_use_results"):
+        selected_path = str(result_path)
+        st.session_state.browser_jsonl_path = selected_path
+        st.session_state.dashboard_saved_settings["browser_jsonl_path"] = selected_path
+        st.rerun()
+
+
+def _render_dashboard_video(
+    text: dict[str, Any],
+    *,
+    locale: str,
+    detector_type: str,
+    device: str,
+    detector_model: str,
+    emotion_model: str,
+    identity_model: str,
+) -> None:
+    st.caption(text["video_import_help"])
+    manager = st.session_state.setdefault("dashboard_video_task_manager", VideoTaskManager())
+    current_task = manager.latest()
+    task_active = current_task is not None and current_task.status in {"queued", "running"}
+    camera_active = st.session_state.get("browser_camera_active", False)
+    uploaded = st.file_uploader(
+        text["video_import_upload"],
+        type=["mp4", "mov", "mkv", "webm"],
+        key="dashboard_video_upload",
+        disabled=task_active or camera_active,
+    )
+    if uploaded is not None and not task_active:
+        content = uploaded.getvalue()
+        signature = (uploaded.name, len(content), hashlib.sha256(content).hexdigest())
+        pending = st.session_state.get("dashboard_pending_video")
+        if pending is None or pending.get("signature") != signature:
+            try:
+                stored = SessionUploadStore(
+                    "outputs/imports", st.session_state.browser_camera_client_id
+                ).save(io.BytesIO(content), uploaded.name)
+            except ImportValidationError as error:
+                st.error(text["import_invalid"].format(error=error))
+                return
+            pending = {
+                "signature": signature,
+                "source_id": stored.source_id,
+                "name": stored.original_name,
+                "path": str(stored.path),
+            }
+            st.session_state.dashboard_pending_video = pending
+
+        st.markdown(f'**{text["video_preview"]}**')
+        st.video(content)
+        playback_time = _video_time_sync(
+            seek_seconds=st.session_state.get("dashboard_video_playback_time", 0.0),
+            key="dashboard_video_time_sync",
+            default=0.0,
+        )
+        if isinstance(playback_time, (int, float)):
+            st.session_state.dashboard_video_playback_time = float(playback_time)
+        if st.button(
+            text["video_start"],
+            key="dashboard_video_start",
+            type="primary",
+            disabled=camera_active,
+        ):
+            video_path = Path(str(pending["path"]))
+            result_path = video_path.parent / f'{pending["source_id"]}-results.jsonl'
+            task = VideoAnalysisTask(
+                source_id=str(pending["source_id"]),
+                source_name=str(pending["name"]),
+                video_path=video_path,
+                result_path=result_path,
+            )
+            manager.start(
+                task,
+                lambda active_task: analyze_uploaded_video(
+                    active_task,
+                    detector_type=detector_type,
+                    detector_model=detector_model,
+                    emotion_model=emotion_model,
+                    identity_model=identity_model,
+                    device=device,
+                ),
+            )
+            st.rerun()
+
+    _render_video_task_status(text, locale)
+
+
+def _render_dashboard_import(text: dict[str, Any]) -> None:
+    st.subheader(text["import_title"])
+    st.caption(text["import_help"])
+    uploaded = st.file_uploader(
+        text["import_upload"],
+        type=["jsonl", "csv", "txt", "md", "pdf", "doc", "docx"],
+        key="dashboard_import_file",
+        disabled=st.session_state.get("browser_camera_active", False),
+    )
+    if uploaded is None:
+        if st.session_state.get("browser_camera_active", False):
+            st.caption(text["import_active"])
+        return
+
+    content = uploaded.getvalue()
+    digest = hashlib.sha256(content).hexdigest()
+    signature = (uploaded.name, len(content), digest)
+    pending = st.session_state.get("dashboard_pending_import")
+    if pending is None or pending.get("signature") != signature:
+        try:
+            stored = SessionUploadStore(
+                "outputs/imports", st.session_state.browser_camera_client_id
+            ).save(io.BytesIO(content), uploaded.name)
+        except ImportValidationError as error:
+            st.error(text["import_invalid"].format(error=error))
+            return
+        pending = {
+            "signature": signature,
+            "source_id": stored.source_id,
+            "name": stored.original_name,
+            "path": str(stored.path),
+            "category": stored.category,
+        }
+        st.session_state.dashboard_pending_import = pending
+
+    stored_path = Path(str(pending["path"]))
+    if pending["category"] == "documents":
+        st.success(text["import_archived"].format(name=pending["name"]))
+        return
+
+    csv_mapping = None
+    if stored_path.suffix.lower() == ".csv":
+        try:
+            headers = preview_csv_headers(stored_path)
+        except (OSError, ImportValidationError) as error:
+            st.error(text["import_invalid"].format(error=error))
+            return
+        digest_prefix = str(digest)[:8]
+        st.markdown(f'**{text["import_mapping"]}**')
+        track_column = st.selectbox(
+            text["import_track"],
+            headers,
+            index=_preferred_csv_column(
+                headers, ("track_id", "student_id", "student", "id")
+            ),
+            key=f"dashboard_import_track_{digest_prefix}",
+        )
+        time_column = st.selectbox(
+            text["import_time"],
+            headers,
+            index=_preferred_csv_column(
+                headers, ("timestamp_seconds", "time_seconds", "seconds", "time")
+            ),
+            key=f"dashboard_import_time_{digest_prefix}",
+        )
+        state_column = st.selectbox(
+            text["import_state"],
+            headers,
+            index=_preferred_csv_column(
+                headers, ("state", "status", "label")
+            ),
+            key=f"dashboard_import_state_{digest_prefix}",
+        )
+        frame_options = (text["import_no_frame"], *headers)
+        frame_choice = st.selectbox(
+            text["import_frame"],
+            frame_options,
+            index=0,
+            key=f"dashboard_import_frame_{digest_prefix}",
+        )
+        csv_mapping = CsvFieldMapping(
+            track_id=track_column,
+            timestamp_seconds=time_column,
+            state=state_column,
+            frame_index=None if frame_choice == text["import_no_frame"] else frame_choice,
+        )
+
+    try:
+        imported = parse_records(stored_path, csv_mapping=csv_mapping)
+    except (OSError, ImportValidationError) as error:
+        st.error(text["import_invalid"].format(error=error))
+        return
+    st.info(
+        text["import_ready"].format(
+            records=len(imported.records), skipped=imported.skipped_lines
+        )
+    )
+    if not imported.records:
+        return
+    if st.button(text["import_use"], key="dashboard_import_use", type="primary"):
+        validated_path = stored_path.parent / f'{pending["source_id"]}-validated.jsonl'
+        write_records_jsonl(validated_path, imported.records)
+        selected_path = str(validated_path)
+        st.session_state.browser_jsonl_path = selected_path
+        st.session_state.dashboard_saved_settings["browser_jsonl_path"] = selected_path
+        st.rerun()
+
+
 with st.container(key="app_header"):
     menu_column, brand_column, language_column = st.columns(
         [0.45, 4, 1], gap="small", vertical_alignment="center"
@@ -646,6 +1005,8 @@ with st.container(key="app_header"):
         with st.popover(":material/menu:", help=text["menu_title"]):
             st.subheader(text["menu_title"])
             st.caption(text["settings_help"])
+            with st.expander(text["import_title"]):
+                _render_dashboard_import(text)
             jsonl_path = st.text_input(
                 text["path"],
                 key="browser_jsonl_path",
@@ -795,6 +1156,17 @@ def _render_monitor_content(
     text = TEXT[locale]
     browser_client_id = st.session_state.browser_camera_client_id
     camera_active = st.session_state.get("browser_camera_active", False)
+
+    with st.expander(text["video_import_title"], expanded=False):
+        _render_dashboard_video(
+            text,
+            locale=locale,
+            detector_type=detector_type,
+            device=device,
+            detector_model=detector_model,
+            emotion_model=emotion_model,
+            identity_model=identity_model,
+        )
 
     with st.expander(text["camera_title"], expanded=True):
         try:
@@ -1388,26 +1760,8 @@ def _dashboard_student_records(
 
 
 def _read_records(path: Path) -> tuple[list[dict[str, Any]], int]:
-    text = path.read_text(encoding="utf-8")
-    records: list[dict[str, Any]] = []
-    skipped_lines = 0
-    lines = text.splitlines()
-    for line_number, line in enumerate(lines, start=1):
-        if not line.strip():
-            continue
-        try:
-            record = json.loads(line)
-            if not isinstance(record, dict):
-                raise ValueError("record must be an object")
-            for field in ("frame_index", "track_id", "timestamp_seconds", "state"):
-                if field not in record:
-                    raise ValueError(f"missing {field}")
-            records.append(record)
-        except (json.JSONDecodeError, TypeError, ValueError):
-            is_incomplete_tail = line_number == len(lines) and not text.endswith("\n")
-            if not is_incomplete_tail:
-                skipped_lines += 1
-    return records, skipped_lines
+    result = parse_records(path)
+    return [dict(record) for record in result.records], result.skipped_lines
 
 
 render_monitor(
